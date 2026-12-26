@@ -72,7 +72,7 @@ More detail: [environment protection](ENVIRONMENT_PROTECTION.md).
 
 - **CodeQL**: alerts are under the repository's Security → Code scanning. Fix the code; dismiss an alert only as a false positive or "used in tests" with a reason in the dismissal comment.
 - **Secrets**: the `Security Scanning` run keeps the `gitleaks-report` artifact. A leaked credential is rotated first — removing it from the code does not revoke it. A confirmed false positive goes in a root `.gitleaksignore` (one fingerprint per line from the report).
-- **Vulnerable packages**: the run keeps `vulnerability-report` (the `dotnet list package --vulnerable --include-transitive` output) and, when vulnerable packages are found on a pull request, posts it as a comment. Upgrade the direct package, or add a direct `PackageReference` with a fixed version of the transitive one to the project that pulls it in; reproduce locally with the same command.
+- **Vulnerable packages**: the run keeps `vulnerability-report` (the `dotnet list package --vulnerable --include-transitive` output) and, when vulnerable packages are found on a pull request, posts it as a comment. Upgrade the direct package or pin the fixed transitive package version in `Directory.Packages.props` (central package management with `CentralPackageTransitivePinningEnabled` is enabled); reproduce locally with the same command.
 - **Dependabot**: review its pull requests like any other and merge only after CI passes.
 
 ### Verifying a Package
