@@ -290,11 +290,12 @@ For durable storage, call `services.AddSqlServerIdempotencyStore(...)` or `servi
 See [ADR 0005: Idempotency Framework](docs/adr/0005-idempotency-framework.md) for comprehensive architecture decisions, trade-offs, and implementation plan.
 
 ## Recent Changes
-1. **R13 step 3b-2a (PR #179, `5370e62`)**: Per-handler `EventBus` transactions under `WithTransactions()`, commit-deferred idempotency success records with locked `IdempotencyCommitScope`, cross-`ActionBlock` scope isolation, and non-cacheable transaction-layer failure classification (2026-12-26)
-2. **C4 Central Package Management (PR #177, `37d1e7a`)**: `Directory.Packages.props` with `CentralPackageTransitivePinningEnabled=true` pinning `System.Text.Json`, `Microsoft.Bcl.Cryptography`, and `System.Security.Cryptography.Pkcs` to `10.0.16`, clearing all 125 `NU1903` warnings; enforced by `CentralPackageManagementTests` (2026-12-26)
-3. **.NET 11 GA & MTP Migration**: Upgraded SDK pin to `11.0.100`, multi-targeted `net8.0;net9.0;net10.0;net11.0` (`LangVersion 14.0`), and migrated tests to `Microsoft.Testing.Platform`
-4. **R13 steps 1–3b-1**: Idempotency wired into `EventBus` (PR #147), commands without response (PR #168), commands with response (PR #173), and queries (PR #174)
-5. **Cross-Platform CI & Quality Gates**: GitHub Actions matrix testing across Windows, Linux, macOS with 80% coverage threshold and In-Process Performance Comparison
+1. **R13 step 3b-2a (PR #179, `5370e62`)**: Per-handler `EventBus` transactions under `WithTransactions()`, commit-deferred idempotency success records, cross-`ActionBlock` scope isolation, and non-cacheable transaction-layer failure classification (2026-12-26)
+2. **Phase 3 RSI (PR #180)**: Added `HeroMessaging.RingBuffer` to `HeroMessaging.slnx`, locked `IdempotencyCommitScope` to eliminate the `TryDefer` vs `End`/`CompleteAsync` duplicate-write race, added `CentralPackageManagementTests` architecture guards, and synced docs/skills (2026-12-26)
+3. **C4 Central Package Management (PR #177, `37d1e7a`)**: `Directory.Packages.props` with `CentralPackageTransitivePinningEnabled=true` pinning `System.Text.Json`, `Microsoft.Bcl.Cryptography`, and `System.Security.Cryptography.Pkcs` to `10.0.16`, clearing all 125 `NU1903` warnings; enforced by `CentralPackageManagementTests` (2026-12-26)
+4. **.NET 11 GA & MTP Migration**: Upgraded SDK pin to `11.0.100`, multi-targeted `net8.0;net9.0;net10.0;net11.0` (`LangVersion 14.0`), and migrated tests to `Microsoft.Testing.Platform`
+5. **R13 steps 1–3b-1**: Idempotency wired into `EventBus` (PR #147), commands without response (PR #168), commands with response (PR #173), and queries (PR #174)
+6. **Cross-Platform CI & Quality Gates**: GitHub Actions matrix testing across Windows, Linux, macOS with 80% coverage threshold and In-Process Performance Comparison
 
 ## Plugin Development Guidelines
 - **Isolation**: Each plugin package must be independently buildable and testable

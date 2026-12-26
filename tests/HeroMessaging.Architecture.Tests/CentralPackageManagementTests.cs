@@ -75,6 +75,12 @@ public sealed class CentralPackageManagementTests
             filesToCheck.Add(rootBuildProps);
         }
 
+        var rootBuildTargets = Path.Combine(root, "Directory.Build.targets");
+        if (File.Exists(rootBuildTargets))
+        {
+            filesToCheck.Add(rootBuildTargets);
+        }
+
         foreach (var folder in new[] { "src", "tests", "benchmarks" })
         {
             var folderPath = Path.Combine(root, folder);
@@ -87,7 +93,9 @@ public sealed class CentralPackageManagementTests
             {
                 var fileName = Path.GetFileName(file);
                 if (!fileName.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) &&
-                    !string.Equals(fileName, "Directory.Build.props", StringComparison.OrdinalIgnoreCase))
+                    !string.Equals(fileName, "Directory.Build.props", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(fileName, "Directory.Build.targets", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(fileName, "Directory.Packages.props", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -122,6 +130,12 @@ public sealed class CentralPackageManagementTests
                 if (packageRef.Elements().Any(e => e.Name.LocalName == "Version"))
                 {
                     violations.Add($"{relative}: PackageReference '{include}' has inline <Version> element");
+                }
+
+                if (packageRef.Attribute("VersionOverride") is not null ||
+                    packageRef.Elements().Any(e => e.Name.LocalName == "VersionOverride"))
+                {
+                    violations.Add($"{relative}: PackageReference '{include}' uses VersionOverride (manage versions centrally in Directory.Packages.props)");
                 }
 
                 if (packageRef.Attribute("Update") is not null)
