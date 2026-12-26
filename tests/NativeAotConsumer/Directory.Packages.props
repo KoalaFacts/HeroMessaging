@@ -1,0 +1,6 @@
+<!-- Standalone package consumer: do not inherit repository central package management. -->
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>
