@@ -1,9 +1,11 @@
+using System.Data;
 using HeroMessaging.Abstractions.ErrorHandling;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Metrics;
 using HeroMessaging.Abstractions.Policies;
 using HeroMessaging.Abstractions.Processing;
+using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Abstractions.Validation;
 using HeroMessaging.Idempotency;
 using HeroMessaging.Idempotency.Decorators;
@@ -21,6 +23,7 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     private readonly IServiceProvider _serviceProvider = serviceProvider;
     private readonly List<Func<IMessageProcessor, IMessageProcessor>> _decorators = [];
     private HandlerScopedIdempotencyPolicy? _scopedIdempotencyPolicy;
+    private CommitDeferredIdempotencyStore? _deferredIdempotencyStore;
 
 
     /// <summary>
@@ -86,10 +89,30 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
                 _scopedIdempotencyPolicy = scopedPolicy;
             }
 
+            var deferredStore = _deferredIdempotencyStore;
+            if (deferredStore == null || !ReferenceEquals(deferredStore.Inner, store))
+            {
+                deferredStore = new CommitDeferredIdempotencyStore(store);
+                _deferredIdempotencyStore = deferredStore;
+            }
+
             var logger = _serviceProvider.GetService<ILogger<IdempotencyDecorator>>()
                 ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<IdempotencyDecorator>.Instance;
             var timeProvider = _serviceProvider.GetRequiredService<TimeProvider>();
-            return new IdempotencyDecorator(processor, store, scopedPolicy, logger, timeProvider);
+            return new IdempotencyDecorator(processor, deferredStore, scopedPolicy, logger, timeProvider);
+        });
+        return this;
+    }
+
+    /// <summary>
+    /// Wraps handler execution in a database transaction when per-handler event transactions are configured.
+    /// </summary>
+    internal MessageProcessingPipelineBuilder UseEventHandlerTransaction(IsolationLevel isolationLevel)
+    {
+        _decorators.Add(processor =>
+        {
+            var transactionExecutor = _serviceProvider.GetRequiredService<ITransactionExecutor>();
+            return new EventHandlerTransactionDecorator(processor, transactionExecutor, isolationLevel);
         });
         return this;
     }
