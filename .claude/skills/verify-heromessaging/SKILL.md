@@ -9,8 +9,8 @@ Use with `verification-first`. Rows match `docs/masstransit-replacement-acceptan
 
 ## Setup
 
-- SDK from `global.json` (10.0.402, `rollForward: latestPatch`) plus runtimes 8.0 and 9.0:
-  `dotnet-install.sh --channel 10.0 --install-dir <dir>`, then `--runtime dotnet --channel 8.0` and `--channel 9.0` into the same dir; export `DOTNET_ROOT=<dir>` and put it first on `PATH`.
+- SDK from `global.json` (11.0.100, `rollForward: latestPatch`) plus runtimes 8.0, 9.0 and 10.0:
+  `dotnet-install.sh --channel 11.0 --install-dir <dir>`, then `--runtime dotnet --channel 8.0`, `--channel 9.0` and `--channel 10.0` into the same dir; export `DOTNET_ROOT=<dir>` and put it first on `PATH`.
 - Node 22.18+ (CI uses 24) for `.github/scripts/check-docs.ts`.
 - Real infrastructure, same images as `.github/workflows/run-integration-tests.yml`. If Docker Hub answers 429, pull through `mirror.gcr.io/library/...`. If `docker info` fails, start the daemon (`dockerd &`).
   ```bash
@@ -32,7 +32,7 @@ Use with `verification-first`. Rows match `docs/masstransit-replacement-acceptan
 | Row | Feature | Code entry points | Exercise it for real | Evidence to capture | Neighbours at risk |
 | --- | --- | --- | --- | --- | --- |
 | F01 | In-process commands | `src/HeroMessaging/Processing/CommandProcessor.cs`, `HeroMessagingService` | HeroMessaging.Tests `CommandProcessorTests`, `QuickStartTests` (18 pass) | handler ran once, exception/cancellation propagated | F02, F03, decorators |
-| F02 | In-process queries | `Processing/QueryProcessor.cs`; NativeAOT consumer `tests/NativeAotConsumer` | `QueryProcessorTests`, `QueryExceptionPropagationTests` (20 pass); NativeAOT: `python3 .github/scripts/verify_nativeaot.py --source . --commit $(git rev-parse HEAD) --output artifacts/nativeaot --sdk $(dotnet --version) --tfm net10.0 --runtime <newest 10.0.x> --rid linux-x64` | response value, fault, cancellation; NativeAOT `consumer passed` line and evidence JSON | source generators, trimming |
+| F02 | In-process queries | `Processing/QueryProcessor.cs`; NativeAOT consumer `tests/NativeAotConsumer` | `QueryProcessorTests`, `QueryExceptionPropagationTests` (20 pass); NativeAOT: `python3 .github/scripts/verify_nativeaot.py --source . --commit $(git rev-parse HEAD) --output artifacts/nativeaot --sdk $(dotnet --version) --tfm net11.0 --runtime <newest 11.0.x> --rid linux-x64` | response value, fault, cancellation; NativeAOT `consumer passed` line and evidence JSON | source generators, trimming |
 | F03 | In-process publish | `Processing/EventBus.cs`, `MessageProcessingPipeline.cs` | `EventBusTests`, `EventPublishReceiptTests`, `EventBusSettingsTests` (29 pass) | every handler completed, receipt vs completion, bounded admission | idempotency (F18), F19 |
 | F04 | RabbitMQ queue send | `src/HeroMessaging.Transport.RabbitMQ` (`RabbitMqTransport`, publisher confirms) | RabbitMQ.Tests `RabbitMqConfirmedQueueDeliveryTests` (2), `RabbitMqPublisherConfirmTests`, `RabbitMqMessageFlowIntegrationTests` (8) | confirmed delivery, unroutable/failure outcome | F05, F06 |
 | F05 | RabbitMQ publish/subscribe | same, topology declaration | `RabbitMqMessageFlowIntegrationTests`, `RabbitMqTransportTests` | each subscriber received once, routing/type identity | F04 |
@@ -63,7 +63,11 @@ Use with `verification-first`. Rows match `docs/masstransit-replacement-acceptan
 
 ```bash
 dotnet build HeroMessaging.slnx -c Release -warnaserror
-for f in net8.0 net9.0 net10.0; do dotnet test --project tests/HeroMessaging.Tests -c Release --no-build --framework $f --filter-not-trait Category=Integration; done
+for f in net8.0 net9.0 net10.0 net11.0; do dotnet test --project tests/HeroMessaging.Tests -c Release --no-build --framework $f --filter-not-trait Category=Integration; done
+# architecture guards (incl. CPM & solution completeness)
+for f in net8.0 net9.0 net10.0 net11.0; do dotnet test --project tests/HeroMessaging.Architecture.Tests -c Release --no-build --framework $f; done
+# dependency/package changes
+dotnet list HeroMessaging.slnx package --vulnerable --include-transitive --no-restore
 # touched package test projects (RabbitMQ.Tests targets net8.0;net9.0 only), with the containers above for integration
 dotnet test --project tests/HeroMessaging.Storage.PostgreSql.Tests -c Release --no-build --framework net10.0
 dotnet test --project tests/HeroMessaging.Transport.RabbitMQ.Tests -c Release --no-build --framework net9.0
@@ -79,8 +83,11 @@ node --test .github/scripts/check-docs.test.ts && node .github/scripts/check-doc
 - `PostgreSqlRabbitMqOutboxRecoveryTests` and `PostgreSqlRabbitMqInboxRecoveryTests` rebuild DI hosts inside one process. They are not the two-OS-process kill evidence F06–F08 acceptance requires. `PostgreSqlRabbitMqOutboxProcessCrashTests` (publisher side, queue destination) `PostgreSqlRabbitMqInboxProcessCrashTests` (consumer side) and `PostgreSqlRabbitMqOutboxToInboxProcessCrashTests` (both ends) are; they need `HeroMessaging.ReliabilityHarness.dll` in the test output, which the project reference copies — a missing file fails the test with its path.
 - `WithIdempotency` registration alone does not prove deduplication; check that the decorator is in the pipeline for the path being claimed.
 - A CompetitiveBenchmarks run on a shared host only validates plumbing; it cannot pass performance acceptance.
+- Central Package Management (`Directory.Packages.props`) forbids inline `<PackageReference Version=...>` or `Update=` outside `tests/NativeAotConsumer/`, and every `src/*/*.csproj` must be listed in `HeroMessaging.slnx`; both rules are enforced by `HeroMessaging.Architecture.Tests` (`CentralPackageManagementTests`).
 - Hosted Actions jobs that end with zero steps and a billing annotation never ran; they are not a pass.
 
 ## Last verified
 
 2026-11-06, rows run on commit 07bf0c1 (main), skills added in PR #150: every row above run once with the commands shown; core unit suite 2556 pass on net8.0, net9.0 and net10.0; PostgreSql.Tests 228 pass (net10.0); RabbitMQ.Tests 357 total, 354 pass, 3 skip (net9.0, external broker); check-docs OK, 16 tests; CompetitiveBenchmarks `--verify` both providers verified. Not run: NativeAOT consumer, SQL Server integration, MessagePack/Protobuf suites.
+
+2026-12-26 (local Windows, no Docker): C4 (`37d1e7a`) and R13 step 3b-2a (`5370e62`) verified across `net8.0`/`net9.0`/`net10.0`/`net11.0` (`HeroMessaging.Tests` 2,663/2,663 per TFM on `5370e62`, `HeroMessaging.Architecture.Tests` 33/33 on `net10.0`, `check-docs` OK, 16/16 tests); Docker integration tests and Linux NativeAOT (`net11.0`) verified via hosted CI.

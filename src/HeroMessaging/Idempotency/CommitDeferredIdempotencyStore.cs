@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Utilities;
@@ -75,8 +74,13 @@ internal sealed class CommitDeferredIdempotencyStore(IIdempotencyStore inner) : 
 internal sealed class IdempotencyCommitScope
 {
     private static readonly AsyncLocal<IdempotencyCommitScope?> Ambient = new();
-    private readonly ConcurrentQueue<Func<CancellationToken, ValueTask>> _pending = new();
-    private int _closed;
+#if NET9_0_OR_GREATER
+    private readonly Lock _gate = new();
+#else
+    private readonly object _gate = new();
+#endif
+    private readonly Queue<Func<CancellationToken, ValueTask>> _pending = new();
+    private bool _closed;
 
     private IdempotencyCommitScope()
     {
@@ -84,7 +88,7 @@ internal sealed class IdempotencyCommitScope
 
     /// <summary>The active (not yet ended) scope in the current async flow, if any.</summary>
     public static IdempotencyCommitScope? Current
-        => Ambient.Value is { } scope && Volatile.Read(ref scope._closed) == 0 ? scope : null;
+        => Ambient.Value is { } scope && !Volatile.Read(ref scope._closed) ? scope : null;
 
     /// <summary>
     /// Clears any inherited ambient scope on the current async flow (for example at asynchronous dispatch
@@ -115,7 +119,11 @@ internal sealed class IdempotencyCommitScope
             return;
         }
 
-        Interlocked.Exchange(ref scope._closed, 1);
+        lock (scope._gate)
+        {
+            Volatile.Write(ref scope._closed, true);
+        }
+
         if (ReferenceEquals(Ambient.Value, scope))
         {
             Ambient.Value = null;
@@ -124,18 +132,16 @@ internal sealed class IdempotencyCommitScope
 
     internal bool TryDefer(Func<CancellationToken, ValueTask> write)
     {
-        if (Volatile.Read(ref _closed) != 0)
+        lock (_gate)
         {
-            return false;
-        }
+            if (_closed)
+            {
+                return false;
+            }
 
-        _pending.Enqueue(write);
-        if (Volatile.Read(ref _closed) != 0)
-        {
-            return false;
+            _pending.Enqueue(write);
+            return true;
         }
-
-        return true;
     }
 
     /// <summary>
@@ -144,7 +150,20 @@ internal sealed class IdempotencyCommitScope
     /// </summary>
     public async ValueTask CompleteAsync()
     {
-        while (_pending.TryDequeue(out var write))
+        Func<CancellationToken, ValueTask>[] writes;
+        lock (_gate)
+        {
+            Volatile.Write(ref _closed, true);
+            if (_pending.Count == 0)
+            {
+                return;
+            }
+
+            writes = [.. _pending];
+            _pending.Clear();
+        }
+
+        foreach (var write in writes)
         {
             try
             {

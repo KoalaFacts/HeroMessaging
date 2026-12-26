@@ -8,6 +8,7 @@ using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Configuration;
+using HeroMessaging.Idempotency;
 using HeroMessaging.Processing;
 using HeroMessaging.Processing.Decorators;
 using Microsoft.Extensions.DependencyInjection;
@@ -408,6 +409,49 @@ public sealed class EventBusTransactionIdempotencyTests
 
         await wrapper.HandleAsync(@event, TestContext.Current.CancellationToken);
         Assert.Equal(2, counters.First);
+    }
+
+    [Fact]
+    public async Task IdempotencyCommitScope_ConcurrentTryDeferAndEndComplete_WritesEachRecordExactlyOnce()
+    {
+        for (var i = 0; i < 1000; i++)
+        {
+            try
+            {
+                var scope = IdempotencyCommitScope.Begin();
+                Assert.NotNull(scope);
+                var writes = 0;
+                using var start = new ManualResetEventSlim(false);
+
+                var deferTask = Task.Run(() =>
+                {
+                    start.Wait();
+                    if (!scope.TryDefer(_ =>
+                        {
+                            Interlocked.Increment(ref writes);
+                            return default;
+                        }))
+                    {
+                        Interlocked.Increment(ref writes);
+                    }
+                }, TestContext.Current.CancellationToken);
+
+                var completeTask = Task.Run(async () =>
+                {
+                    start.Wait();
+                    IdempotencyCommitScope.End(scope);
+                    await scope.CompleteAsync().ConfigureAwait(false);
+                }, TestContext.Current.CancellationToken);
+
+                start.Set();
+                await Task.WhenAll(deferTask, completeTask);
+                Assert.Equal(1, Volatile.Read(ref writes));
+            }
+            finally
+            {
+                IdempotencyCommitScope.ClearAmbient();
+            }
+        }
     }
 
     private static ServiceProvider BuildProvider(
