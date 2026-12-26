@@ -171,7 +171,10 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
                 message.MessageId,
                 _policy.SuccessTtl);
         }
-        else if (_policy.CacheFailures && result.Exception != null && _policy.IsIdempotentFailure(result.Exception))
+        else if (_policy.CacheFailures &&
+                 result.Exception != null &&
+                 !IdempotencyFailureClassifier.IsNonCacheable(result.Exception) &&
+                 _policy.IsIdempotentFailure(result.Exception))
         {
             await _store.StoreFailureAsync(
                 idempotencyKey,

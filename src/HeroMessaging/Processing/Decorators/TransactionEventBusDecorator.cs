@@ -2,13 +2,22 @@ using System.Data;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Storage;
+using HeroMessaging.Idempotency;
+using HeroMessaging.Utilities;
 using Microsoft.Extensions.Logging;
 
 namespace HeroMessaging.Processing.Decorators;
 
 /// <summary>
-/// Decorator that wraps event processing in database transactions
-/// Each event handler execution gets its own transaction to maintain independence
+/// Configuration marker registered when per-handler event transactions are enabled via <c>WithTransactions</c>.
+/// </summary>
+internal sealed record EventTransactionOptions(IsolationLevel IsolationLevel);
+
+/// <summary>
+/// Decorator that passes event publishing through to the inner <see cref="IEventBus"/>.
+/// Per-handler transactions execute inside the <see cref="EventBus"/> processing pipeline via
+/// <see cref="EventHandlerTransactionDecorator"/> so each handler runs in its own transaction
+/// and deferred idempotency success records are written only after commit.
 /// </summary>
 public class TransactionEventBusDecorator : IEventBus, IHandlerCancellableEventPublisher
 {
@@ -75,6 +84,76 @@ public class TransactionEventBusDecorator : IEventBus, IHandlerCancellableEventP
 }
 
 /// <summary>
+/// Pipeline decorator that executes an individual event handler inside a database transaction
+/// and defers any nested idempotency success records until the transaction commits.
+/// </summary>
+internal sealed class EventHandlerTransactionDecorator(
+    IMessageProcessor inner,
+    ITransactionExecutor transactionExecutor,
+    IsolationLevel isolationLevel = IsolationLevel.ReadCommitted) : MessageProcessorDecorator(inner)
+{
+    private readonly ITransactionExecutor _transactionExecutor = transactionExecutor ?? throw new ArgumentNullException(nameof(transactionExecutor));
+    private readonly IsolationLevel _isolationLevel = isolationLevel;
+
+    /// <inheritdoc />
+    public override async ValueTask<ProcessingResult> ProcessAsync(
+        Abstractions.Messages.IMessage message,
+        ProcessingContext context,
+        CancellationToken cancellationToken = default)
+    {
+        var handlerName = context.Handler?.GetType().Name ?? message.GetType().Name;
+        var operationName = $"event handler {handlerName} with ID {message.MessageId}";
+        var scope = IdempotencyCommitScope.Begin();
+        ProcessingResult result;
+        try
+        {
+            result = await _transactionExecutor.ExecuteInTransactionAsync(
+                async ct =>
+                {
+                    var innerResult = await _inner.ProcessAsync(message, context, ct).ConfigureAwait(false);
+                    if (!innerResult.Success)
+                    {
+                        throw new HandlerProcessingFailureException(innerResult);
+                    }
+
+                    return innerResult;
+                },
+                operationName,
+                _isolationLevel,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (HandlerProcessingFailureException ex)
+        {
+            return ex.Result;
+        }
+        catch (Exception ex) when (!ErrorClassifier.IsCritical(ex))
+        {
+            // Transaction-layer failures (begin/commit/rollback) are infrastructure failures, not deterministic
+            // business failures, so IdempotencyDecorator must never cache them even if the type is e.g. InvalidOperationException.
+            IdempotencyFailureClassifier.MarkNonCacheable(ex);
+            return ProcessingResult.Failed(ex, $"Transaction failed for {operationName}");
+        }
+        finally
+        {
+            IdempotencyCommitScope.End(scope);
+        }
+
+        if (scope is not null)
+        {
+            await scope.CompleteAsync().ConfigureAwait(false);
+        }
+
+        return result;
+    }
+
+    private sealed class HandlerProcessingFailureException(ProcessingResult result)
+        : Exception(result.Message, result.Exception)
+    {
+        public ProcessingResult Result { get; } = result;
+    }
+}
+
+/// <summary>
 /// Transaction-aware event handler wrapper that provides individual transaction context per handler
 /// </summary>
 public class TransactionEventHandlerWrapper<TEvent>(
@@ -94,10 +173,23 @@ public class TransactionEventHandlerWrapper<TEvent>(
 
     public async Task HandleAsync(TEvent @event, CancellationToken cancellationToken = default)
     {
-        await _transactionExecutor.ExecuteInTransactionAsync(
-            async ct => await _handler(@event, ct).ConfigureAwait(false),
-            $"event handler {typeof(TEvent).Name} with ID {@event.MessageId}",
-            _isolationLevel,
-            cancellationToken).ConfigureAwait(false);
+        var scope = IdempotencyCommitScope.Begin();
+        try
+        {
+            await _transactionExecutor.ExecuteInTransactionAsync(
+                async ct => await _handler(@event, ct).ConfigureAwait(false),
+                $"event handler {typeof(TEvent).Name} with ID {@event.MessageId}",
+                _isolationLevel,
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            IdempotencyCommitScope.End(scope);
+        }
+
+        if (scope is not null)
+        {
+            await scope.CompleteAsync().ConfigureAwait(false);
+        }
     }
 }

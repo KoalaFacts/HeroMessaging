@@ -5,6 +5,8 @@ using System.Threading.Tasks.Dataflow;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Processing;
+using HeroMessaging.Idempotency;
+using HeroMessaging.Processing.Decorators;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -84,6 +86,11 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             .UseIdempotency()       // Suppress redelivered events per handler when WithIdempotency is configured
             .UseErrorHandling()     // Handle errors with dead letter queue
             .UseRetry();            // Innermost - retry the actual processing
+
+        if (_serviceProvider.GetService<EventTransactionOptions>() is { } eventTransactionOptions)
+        {
+            _pipelineBuilder.UseEventHandlerTransaction(eventTransactionOptions.IsolationLevel);
+        }
     }
     /// <summary>
     /// Executes publish async.
@@ -249,6 +256,9 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
     private async Task ProcessEventWithPipeline(EventEnvelope envelope)
     {
+        // EventBus handlers execute asynchronously in their own independent transaction context, never inside the
+        // publisher's transaction; detach any IdempotencyCommitScope captured by ActionBlock's ExecutionContext.
+        IdempotencyCommitScope.ClearAmbient();
         try
         {
             var coreProcessor = _coreProcessors.GetOrAdd(envelope.Event.GetType(), eventType =>

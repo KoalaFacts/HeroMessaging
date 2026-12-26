@@ -1,8 +1,28 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Utilities;
 
 namespace HeroMessaging.Idempotency;
+
+/// <summary>
+/// Tracks infrastructure-level exceptions (such as transaction begin/commit/rollback failures) that must never be
+/// cached as deterministic business failures by <see cref="Decorators.IdempotencyDecorator"/>.
+/// </summary>
+internal static class IdempotencyFailureClassifier
+{
+    private static readonly ConditionalWeakTable<Exception, object> NonCacheableFailures = [];
+    private static readonly object Marker = new();
+
+    public static void MarkNonCacheable(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        NonCacheableFailures.AddOrUpdate(exception, Marker);
+    }
+
+    public static bool IsNonCacheable(Exception exception)
+        => NonCacheableFailures.TryGetValue(exception, out _);
+}
 
 /// <summary>
 /// Idempotency store wrapper that holds success records back while a <see cref="IdempotencyCommitScope"/> is active,
@@ -14,32 +34,32 @@ namespace HeroMessaging.Idempotency;
 /// </remarks>
 internal sealed class CommitDeferredIdempotencyStore(IIdempotencyStore inner) : IIdempotencyStore
 {
-    private readonly IIdempotencyStore _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+    internal IIdempotencyStore Inner { get; } = inner ?? throw new ArgumentNullException(nameof(inner));
 
     public ValueTask<IdempotencyResponse?> GetAsync(string idempotencyKey, CancellationToken cancellationToken = default)
-        => _inner.GetAsync(idempotencyKey, cancellationToken);
+        => Inner.GetAsync(idempotencyKey, cancellationToken);
 
     public ValueTask StoreSuccessAsync(string idempotencyKey, object? result, TimeSpan ttl,
         CancellationToken cancellationToken = default)
     {
-        if (IdempotencyCommitScope.Current is { } scope)
+        if (IdempotencyCommitScope.Current is { } scope &&
+            scope.TryDefer(ct => Inner.StoreSuccessAsync(idempotencyKey, result, ttl, ct)))
         {
-            scope.Defer(ct => _inner.StoreSuccessAsync(idempotencyKey, result, ttl, ct));
             return default;
         }
 
-        return _inner.StoreSuccessAsync(idempotencyKey, result, ttl, cancellationToken);
+        return Inner.StoreSuccessAsync(idempotencyKey, result, ttl, cancellationToken);
     }
 
     public ValueTask StoreFailureAsync(string idempotencyKey, Exception exception, TimeSpan ttl,
         CancellationToken cancellationToken = default)
-        => _inner.StoreFailureAsync(idempotencyKey, exception, ttl, cancellationToken);
+        => Inner.StoreFailureAsync(idempotencyKey, exception, ttl, cancellationToken);
 
     public ValueTask<bool> ExistsAsync(string idempotencyKey, CancellationToken cancellationToken = default)
-        => _inner.ExistsAsync(idempotencyKey, cancellationToken);
+        => Inner.ExistsAsync(idempotencyKey, cancellationToken);
 
     public ValueTask<int> CleanupExpiredAsync(CancellationToken cancellationToken = default)
-        => _inner.CleanupExpiredAsync(cancellationToken);
+        => Inner.CleanupExpiredAsync(cancellationToken);
 }
 
 /// <summary>
@@ -49,26 +69,35 @@ internal sealed class CommitDeferredIdempotencyStore(IIdempotencyStore inner) : 
 /// </summary>
 /// <remarks>
 /// Nested scopes (a handler sending another transactional command) join the outermost scope, so records are written
-/// only after the outermost transaction commits.
+/// only after the outermost transaction commits. Once ended, a scope refuses further deferrals so background work
+/// that captured the caller's <see cref="ExecutionContext"/> can never silently enqueue into a dead scope.
 /// </remarks>
 internal sealed class IdempotencyCommitScope
 {
     private static readonly AsyncLocal<IdempotencyCommitScope?> Ambient = new();
     private readonly ConcurrentQueue<Func<CancellationToken, ValueTask>> _pending = new();
+    private int _closed;
 
     private IdempotencyCommitScope()
     {
     }
 
-    /// <summary>The scope active in the current async flow, if any.</summary>
-    public static IdempotencyCommitScope? Current => Ambient.Value;
+    /// <summary>The active (not yet ended) scope in the current async flow, if any.</summary>
+    public static IdempotencyCommitScope? Current
+        => Ambient.Value is { } scope && Volatile.Read(ref scope._closed) == 0 ? scope : null;
 
     /// <summary>
-    /// Opens a scope, or returns <see langword="null"/> when an outer scope is already active (the outer one owns the writes).
+    /// Clears any inherited ambient scope on the current async flow (for example at asynchronous dispatch
+    /// boundaries like <see cref="Processing.EventBus"/> workers that run independent transactions).
+    /// </summary>
+    public static void ClearAmbient() => Ambient.Value = null;
+
+    /// <summary>
+    /// Opens a scope, or returns <see langword="null"/> when an active outer scope is already present (the outer one owns the writes).
     /// </summary>
     public static IdempotencyCommitScope? Begin()
     {
-        if (Ambient.Value is not null)
+        if (Current is not null)
         {
             return null;
         }
@@ -81,13 +110,33 @@ internal sealed class IdempotencyCommitScope
     /// <summary>Ends the scope for the current async flow without writing anything.</summary>
     public static void End(IdempotencyCommitScope? scope)
     {
-        if (scope is not null && ReferenceEquals(Ambient.Value, scope))
+        if (scope is null)
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref scope._closed, 1);
+        if (ReferenceEquals(Ambient.Value, scope))
         {
             Ambient.Value = null;
         }
     }
 
-    internal void Defer(Func<CancellationToken, ValueTask> write) => _pending.Enqueue(write);
+    internal bool TryDefer(Func<CancellationToken, ValueTask> write)
+    {
+        if (Volatile.Read(ref _closed) != 0)
+        {
+            return false;
+        }
+
+        _pending.Enqueue(write);
+        if (Volatile.Read(ref _closed) != 0)
+        {
+            return false;
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Writes the held success records after commit. A store outage at this point is swallowed: the work is committed,

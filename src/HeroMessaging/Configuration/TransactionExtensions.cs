@@ -8,6 +8,7 @@ using HeroMessaging.Processing;
 using HeroMessaging.Processing.Decorators;
 using HeroMessaging.Utilities;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace HeroMessaging.Abstractions.Configuration;
@@ -32,6 +33,8 @@ public static class ExtensionsToIHeroMessagingBuilderForTransactions
         }
 
         var services = heroBuilder.Services;
+        services.TryAddSingleton<ITransactionExecutor, TransactionExecutor>();
+        services.Replace(ServiceDescriptor.Singleton(new EventTransactionOptions(defaultIsolationLevel)));
 
         // Decorate command processor with transaction support
         services.Decorate<ICommandProcessor>((inner, serviceProvider) =>
@@ -85,6 +88,7 @@ public static class ExtensionsToIHeroMessagingBuilderForTransactions
         }
 
         var services = heroBuilder.Services;
+        services.TryAddSingleton<ITransactionExecutor, TransactionExecutor>();
 
         services.Decorate<ICommandProcessor>((inner, serviceProvider) =>
             new TransactionCommandProcessorDecorator(
@@ -108,6 +112,7 @@ public static class ExtensionsToIHeroMessagingBuilderForTransactions
         }
 
         var services = heroBuilder.Services;
+        services.TryAddSingleton<ITransactionExecutor, TransactionExecutor>();
 
         if (config.CommandIsolationLevel.HasValue)
         {
@@ -128,6 +133,7 @@ public static class ExtensionsToIHeroMessagingBuilderForTransactions
 
         if (config.EventIsolationLevel.HasValue)
         {
+            services.Replace(ServiceDescriptor.Singleton(new EventTransactionOptions(config.EventIsolationLevel.Value)));
             services.Decorate<IEventBus>((inner, serviceProvider) =>
                 new TransactionEventBusDecorator(
                     inner,
