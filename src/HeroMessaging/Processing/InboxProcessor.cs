@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
 using HeroMessaging.Abstractions;
+using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Idempotency;
 using HeroMessaging.Utilities;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace HeroMessaging.Processing;
@@ -20,7 +22,8 @@ public class InboxProcessor : PollingBackgroundServiceBase<InboxEntry>, IInboxPr
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<string, byte> _inFlight = new();
     private readonly ConcurrentDictionary<string, TransientFailureState> _transientFailures = new();
-    private static readonly DefaultIdempotencyPolicy FailureClassifier = new();
+    private static readonly DefaultIdempotencyPolicy DefaultFailureClassifier = new();
+    private readonly IIdempotencyPolicy _failureClassifier;
 
     /// <summary>
     /// Handler attempts per entry and process before a transient failure becomes terminal.
@@ -56,6 +59,7 @@ public class InboxProcessor : PollingBackgroundServiceBase<InboxEntry>, IInboxPr
         _inboxStorage = inboxStorage;
         _serviceProvider = serviceProvider;
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _failureClassifier = serviceProvider?.GetService<IIdempotencyPolicy>() ?? DefaultFailureClassifier;
     }
     /// <summary>
     /// Executes process incoming async.
@@ -255,6 +259,7 @@ public class InboxProcessor : PollingBackgroundServiceBase<InboxEntry>, IInboxPr
 
     protected override async Task ProcessWorkItemAsync(InboxEntry entry)
     {
+        IdempotencyCommitScope.ClearAmbient();
         IAsyncDisposable? claim = null;
         var dispatchStarted = false;
         try
@@ -347,14 +352,15 @@ public class InboxProcessor : PollingBackgroundServiceBase<InboxEntry>, IInboxPr
 
     /// <summary>
     /// Leaves an entry pending for another attempt when the failure is transient
-    /// (not classified as permanent by <see cref="DefaultIdempotencyPolicy"/>) and attempts remain.
+    /// (not classified as permanent by the registered <see cref="IIdempotencyPolicy"/>, defaulting to
+    /// <see cref="DefaultIdempotencyPolicy"/>) and attempts remain.
     /// An event handler failure wrapped by the dispatcher (<c>[HM-DISPATCH-EVENT-HANDLER]</c>) is classified
     /// by the handler's own exception; any other exception is classified as thrown, so a permanent
     /// exception that wraps a transient cause still fails at once.
     /// </summary>
     private bool TryScheduleRetry(InboxEntry entry, Exception exception)
     {
-        if (FailureClassifier.IsIdempotentFailure(UnwrapDispatcherFailure(exception)))
+        if (_failureClassifier.IsIdempotentFailure(UnwrapDispatcherFailure(exception)))
             return false;
 
         var attempts = _transientFailures.TryGetValue(entry.Id, out var previous) ? previous.Attempts + 1 : 1;
