@@ -1,6 +1,7 @@
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Processing;
+using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Idempotency;
 using HeroMessaging.Idempotency.Decorators;
 using HeroMessaging.Idempotency.KeyGeneration;
@@ -49,6 +50,12 @@ public static class ExtensionsToIHeroMessagingBuilderForIdempotency
     /// <item><description>CircuitBreakerDecorator - Return cached response even if circuit is open</description></item>
     /// <item><description>Handler Execution</description></item>
     /// </list>
+    /// <para>
+    /// <strong>Transport Consumers</strong>: Any <see cref="IMessageTransport"/> registered before
+    /// <c>WithIdempotency()</c> is automatically wrapped so subscribed consumers deduplicate deliveries
+    /// (preserving <see cref="IConfirmedQueueTransport"/> and <see cref="IConfirmedPublishTransport"/>).
+    /// Register external transport plugins (such as <c>WithRabbitMq(...)</c>) before calling <c>WithIdempotency()</c>.
+    /// </para>
     /// <para>
     /// <strong>Example Usage</strong>:
     /// </para>
@@ -247,5 +254,11 @@ internal sealed class IdempotencyBuilder : IIdempotencyBuilder
                 return new IdempotencyDecorator(inner, store, policy, logger, timeProvider);
             };
         });
+
+        // Wrap any already-registered transport so direct transport consumers share idempotency semantics.
+        if (_services.Any(d => d.ServiceType == typeof(IMessageTransport)))
+        {
+            _services.Decorate<IMessageTransport>(IdempotentMessageTransportDecorator.WrapIfConfigured);
+        }
     }
 }

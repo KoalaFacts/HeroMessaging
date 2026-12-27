@@ -8,6 +8,18 @@ using Microsoft.Extensions.Logging;
 namespace HeroMessaging.Idempotency.Decorators;
 
 /// <summary>
+/// Optional per-invocation control state attached via <see cref="ProcessingContext.Metadata"/>
+/// so wrappers (such as transport consumers) can observe whether the inner handler ran and suppress
+/// success caching for non-terminal dispositions (defer, reject, dead-letter, or unsettled manual ack).
+/// </summary>
+internal sealed class IdempotencyExecutionControl
+{
+    public const string MetadataKey = "HeroMessaging.Idempotency.ExecutionControl";
+    public bool HandlerInvoked { get; set; }
+    public bool SuppressSuccessCaching { get; set; }
+}
+
+/// <summary>
 /// Decorator that adds idempotency support to message processing pipeline.
 /// </summary>
 /// <remarks>
@@ -142,7 +154,7 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
         // cancelled write is logged and never replaces the handler's real result.
         try
         {
-            await StoreResultAsync(message, idempotencyKey, result, cancellationToken).ConfigureAwait(false);
+            await StoreResultAsync(message, context, idempotencyKey, result, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (!ErrorClassifier.IsCritical(ex))
         {
@@ -155,11 +167,17 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
         return result;
     }
 
-    private async ValueTask StoreResultAsync(IMessage message, string idempotencyKey, ProcessingResult result,
-        CancellationToken cancellationToken)
+    private async ValueTask StoreResultAsync(IMessage message, ProcessingContext context, string idempotencyKey,
+        ProcessingResult result, CancellationToken cancellationToken)
     {
         if (result.Success)
         {
+            if (context.Metadata.TryGetValue(IdempotencyExecutionControl.MetadataKey, out var controlObj) &&
+                controlObj is IdempotencyExecutionControl { SuppressSuccessCaching: true })
+            {
+                return;
+            }
+
             await _store.StoreSuccessAsync(
                 idempotencyKey,
                 result.Data,

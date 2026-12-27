@@ -1,4 +1,5 @@
 using HeroMessaging.Abstractions.Transport;
+using HeroMessaging.Idempotency;
 using HeroMessaging.Transport.InMemory;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -22,7 +23,8 @@ public static class ExtensionsToIServiceCollectionForInMemoryTransport
 
         services.AddSingleton(options);
         services.AddSingleton<IMessageTransport>(sp =>
-            new InMemoryTransport(options, sp.GetRequiredService<TimeProvider>()));
+            IdempotentMessageTransportDecorator.WrapIfConfigured(
+                new InMemoryTransport(options, sp.GetRequiredService<TimeProvider>()), sp));
 
         return services;
     }
@@ -40,7 +42,8 @@ public static class ExtensionsToIServiceCollectionForInMemoryTransport
 
         services.AddSingleton(options);
         services.AddSingleton<IMessageTransport>(sp =>
-            new InMemoryTransport(options, sp.GetRequiredService<TimeProvider>()));
+            IdempotentMessageTransportDecorator.WrapIfConfigured(
+                new InMemoryTransport(options, sp.GetRequiredService<TimeProvider>()), sp));
 
         return services;
     }

@@ -3,6 +3,7 @@ using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Serialization;
 using HeroMessaging.Abstractions.Transport;
+using HeroMessaging.Idempotency;
 
 namespace HeroMessaging.Processing;
 
@@ -35,10 +36,16 @@ public static class InboxTransportSubscription
 
         var baseOptions = consumerOptions ?? ConsumerOptions.Default;
         var retry = baseOptions.MessageRetryPolicy;
+        var properties = baseOptions.Properties is null
+            ? []
+            : new Dictionary<string, object>(baseOptions.Properties);
+        properties[IdempotentMessageTransportDecorator.BypassPropertyKey] = true;
+
         var options = baseOptions with
         {
             AutoAcknowledge = false,
             RequeueOnFailure = true,
+            Properties = properties,
             // Inbox intake failures (for example storage unavailable) must not reject a delivery:
             // keep requeueing, with the configured backoff between attempts. A RabbitMQ quorum queue's
             // own delivery limit still applies; disable or raise it for Inbox queues.
