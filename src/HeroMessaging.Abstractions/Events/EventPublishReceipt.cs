@@ -11,7 +11,14 @@ public sealed class EventPublishReceipt
     /// <param name="handlers">Outcomes in handler registration order.</param>
     public EventPublishReceipt(Guid messageId, IEnumerable<EventHandlerReceipt> handlers)
     {
+#if NET6_0_OR_GREATER
         ArgumentNullException.ThrowIfNull(handlers);
+#else
+        if (handlers is null)
+        {
+            throw new ArgumentNullException(nameof(handlers));
+        }
+#endif
         MessageId = messageId;
         Handlers = Array.AsReadOnly(handlers.ToArray());
         Success = Handlers.All(handler => handler.Status == EventHandlerStatus.Succeeded);

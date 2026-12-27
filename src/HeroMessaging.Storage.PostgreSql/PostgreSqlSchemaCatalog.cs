@@ -27,7 +27,7 @@ internal static class PostgreSqlSchemaCatalog
         string[] indexNames,
         CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(TableAndIndexCountSql, connection, transaction);
+        using var command = new NpgsqlCommand(TableAndIndexCountSql, connection, transaction);
         command.Parameters.AddWithValue("table", table);
         command.Parameters.AddWithValue("indexes", indexNames);
         var found = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
@@ -43,6 +43,7 @@ internal static class PostgreSqlSchemaCatalog
         const int maxBytes = 63;
         var builder = new System.Text.StringBuilder(identifier.Length);
         var bytes = 0;
+#if NETCOREAPP3_0_OR_GREATER
         Span<char> utf16 = stackalloc char[2];
         foreach (var rune in identifier.EnumerateRunes())
         {
@@ -55,6 +56,52 @@ internal static class PostgreSqlSchemaCatalog
             bytes += folded.Utf8SequenceLength;
             builder.Append(utf16[..folded.EncodeToUtf16(utf16)]);
         }
+#else
+        for (var i = 0; i < identifier.Length; i++)
+        {
+            var ch = identifier[i];
+            int codePoint;
+            int charCount;
+            if (char.IsHighSurrogate(ch) && i + 1 < identifier.Length && char.IsLowSurrogate(identifier[i + 1]))
+            {
+                codePoint = char.ConvertToUtf32(ch, identifier[i + 1]);
+                charCount = 2;
+            }
+            else
+            {
+                codePoint = ch;
+                charCount = 1;
+            }
+
+            if (codePoint is >= 'A' and <= 'Z')
+            {
+                codePoint += 32;
+            }
+
+            var utf8Length = codePoint switch
+            {
+                <= 0x7F => 1,
+                <= 0x7FF => 2,
+                <= 0xFFFF => 3,
+                _ => 4
+            };
+            if (bytes + utf8Length > maxBytes)
+            {
+                break;
+            }
+
+            bytes += utf8Length;
+            if (charCount == 2)
+            {
+                builder.Append(ch);
+                builder.Append(identifier[++i]);
+            }
+            else
+            {
+                builder.Append((char)codePoint);
+            }
+        }
+#endif
 
         return builder.ToString();
     }

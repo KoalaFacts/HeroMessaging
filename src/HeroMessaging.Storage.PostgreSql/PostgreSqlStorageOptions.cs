@@ -61,7 +61,7 @@ public class PostgreSqlStorageOptions
     /// </summary>
     public static void ValidateSqlIdentifier(string? identifier, string paramName)
     {
-        if (string.IsNullOrEmpty(identifier))
+        if (identifier is null || identifier.Length == 0)
             return;
 
         // PostgreSQL identifiers must contain only letters, digits, and underscores

@@ -110,7 +110,7 @@ public class TransportHealthCheck(IMessageTransport transport, string? name = nu
             data["uptime"] = health.Uptime.Value;
         }
 
-        if (!string.IsNullOrEmpty(health.LastError))
+        if (health.LastError is not null && health.LastError.Length > 0)
         {
             data["last_error"] = health.LastError;
         }

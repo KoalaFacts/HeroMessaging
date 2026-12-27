@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Commands;
 using HeroMessaging.Abstractions.Events;
@@ -98,7 +99,7 @@ public class HeroMessagingService(
     /// <inheritdoc />
     public Task<EventPublishReceipt> PublishAndWaitAsync(IEvent @event, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(@event);
+        CompatibilityHelpers.ThrowIfNull(@event);
         cancellationToken.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _eventsPublished);
         return _eventBus.PublishAndWaitAsync(@event, cancellationToken);
@@ -108,7 +109,7 @@ public class HeroMessagingService(
     Task<EventPublishReceipt> IHandlerCancellableEventPublisher.PublishAndWaitWithHandlerCancellationAsync(
         IEvent @event, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(@event);
+        CompatibilityHelpers.ThrowIfNull(@event);
         cancellationToken.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _eventsPublished);
         return _eventBus is IHandlerCancellableEventPublisher publisher

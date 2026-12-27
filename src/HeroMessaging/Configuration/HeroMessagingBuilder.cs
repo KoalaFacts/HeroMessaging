@@ -61,7 +61,7 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
     /// </summary>
     public IHeroMessagingBuilder WithEventBus(Action<EventBusOptions> configure)
     {
-        ArgumentNullException.ThrowIfNull(configure);
+        CompatibilityHelpers.ThrowIfNull(configure);
         configure(_eventBusOptions);
         return WithEventBus();
     }

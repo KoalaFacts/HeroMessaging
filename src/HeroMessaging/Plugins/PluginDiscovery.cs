@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using System.Reflection;
 using HeroMessaging.Abstractions.Plugins;
 using Microsoft.Extensions.Logging;
@@ -17,7 +18,7 @@ public class PluginDiscovery : IPluginDiscovery
 
     public PluginDiscovery(IPluginRegistry registry, ILogger<PluginDiscovery>? logger = null)
     {
-        ArgumentNullException.ThrowIfNull(registry);
+        CompatibilityHelpers.ThrowIfNull(registry);
         _logger = logger;
     }
     /// <summary>

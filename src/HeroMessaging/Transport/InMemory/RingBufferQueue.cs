@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.RingBuffer;
 using HeroMessaging.RingBuffer.EventFactories;
@@ -63,7 +64,7 @@ internal class RingBufferQueue : IDisposable, IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         if (cancellationToken.IsCancellationRequested)
-            return ValueTask.FromCanceled<bool>(cancellationToken);
+            return CompatibilityHelpers.FromCanceled<bool>(cancellationToken);
 
         if (_cts.IsCancellationRequested)
             return new ValueTask<bool>(false);
@@ -221,7 +222,7 @@ internal class RingBufferQueue : IDisposable, IAsyncDisposable
 
         _cts.Dispose();
 
-        return ValueTask.CompletedTask;
+        return CompatibilityHelpers.CompletedValueTask;
     }
 
     public void Dispose()

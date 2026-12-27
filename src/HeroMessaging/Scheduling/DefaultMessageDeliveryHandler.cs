@@ -116,7 +116,7 @@ public sealed class DefaultMessageDeliveryHandler : IMessageDeliveryHandler
     private async Task DeliverEventAsync(Abstractions.Messages.IMessage message, string? destination, CancellationToken cancellationToken)
     {
         // If destination is specified, enqueue to that queue
-        if (!string.IsNullOrEmpty(destination))
+        if (destination is { Length: > 0 })
         {
             await _messaging.EnqueueAsync(message, destination, cancellationToken: cancellationToken);
         }

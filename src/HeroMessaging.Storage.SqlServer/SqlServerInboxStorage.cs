@@ -86,7 +86,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             if ((int)result.Value < 0)
             {
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
                 return null;
             }
 
@@ -94,7 +94,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         }
         catch
         {
-            await connection.DisposeAsync().ConfigureAwait(false);
+            await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
             throw;
         }
     }
@@ -218,7 +218,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         finally
         {
             if (!_connectionProvider.IsSharedConnection)
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -253,7 +253,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         finally
         {
             if (!_connectionProvider.IsSharedConnection)
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -284,7 +284,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
                 var messageType = reader.GetString(0);
                 var payload = reader.GetString(1);
                 var source = reader.IsDBNull(2) ? null : reader.GetString(2);
-                var status = Enum.Parse<InboxStatus>(reader.GetString(3));
+                var status = SqlServerCompat.ParseEnum<InboxStatus>(reader.GetString(3));
                 var receivedAt = reader.GetFieldValue<DateTimeOffset>(4);
                 var processedAt = reader.IsDBNull(5) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(5);
                 var error = reader.IsDBNull(6) ? null : reader.GetString(6);
@@ -317,7 +317,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         finally
         {
             if (!_connectionProvider.IsSharedConnection)
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -350,7 +350,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         finally
         {
             if (!_connectionProvider.IsSharedConnection)
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -384,7 +384,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         finally
         {
             if (!_connectionProvider.IsSharedConnection)
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -447,7 +447,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
                 var messageType = reader.GetString(1);
                 var payload = reader.GetString(2);
                 var source = reader.IsDBNull(3) ? null : reader.GetString(3);
-                var status = Enum.Parse<InboxStatus>(reader.GetString(4));
+                var status = SqlServerCompat.ParseEnum<InboxStatus>(reader.GetString(4));
                 var receivedAt = reader.GetFieldValue<DateTimeOffset>(5);
                 var processedAt = reader.IsDBNull(6) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(6);
                 var error = reader.IsDBNull(7) ? null : reader.GetString(7);
@@ -480,7 +480,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         finally
         {
             if (!_connectionProvider.IsSharedConnection)
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -519,7 +519,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         finally
         {
             if (!_connectionProvider.IsSharedConnection)
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -557,7 +557,7 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         finally
         {
             if (!_connectionProvider.IsSharedConnection)
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
 

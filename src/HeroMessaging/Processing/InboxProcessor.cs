@@ -236,7 +236,7 @@ public class InboxProcessor : PollingBackgroundServiceBase<InboxEntry>, IInboxPr
         {
             try
             {
-                await Task.Delay(TimeSpan.FromHours(1), _timeProvider, cancellationToken);
+                await CompatibilityHelpers.DelayAsync(TimeSpan.FromHours(1), _timeProvider, cancellationToken);
 
                 await _inboxStorage.CleanupOldEntriesAsync(TimeSpan.FromDays(7), cancellationToken);
                 PruneStaleTransientFailures(_timeProvider.GetUtcNow() - TimeSpan.FromHours(1));

@@ -75,7 +75,7 @@ public class PostgreSqlInboxStorage : IInboxStorage, IInboxClaimStorage
         {
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             var resource = $"HeroMessaging.Inbox:{_tableName}:{messageId}";
-            await using var command = new NpgsqlCommand("SELECT pg_try_advisory_lock(hashtextextended(@resource, 0))", connection);
+            using var command = new NpgsqlCommand("SELECT pg_try_advisory_lock(hashtextextended(@resource, 0))", connection);
             command.Parameters.AddWithValue("resource", resource);
             if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
             {
@@ -293,7 +293,7 @@ public class PostgreSqlInboxStorage : IInboxStorage, IInboxClaimStorage
                 var messageType = reader.GetString(0);
                 var payload = reader.GetString(1);
                 var source = reader.IsDBNull(2) ? null : reader.GetString(2);
-                var status = Enum.Parse<InboxStatus>(reader.GetString(3));
+                var status = PostgreSqlCompat.ParseEnum<InboxStatus>(reader.GetString(3));
                 var receivedAt = reader.GetFieldValue<DateTimeOffset>(4);
                 var processedAt = reader.IsDBNull(5) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(5);
                 var error = reader.IsDBNull(6) ? null : reader.GetString(6);
@@ -455,7 +455,7 @@ public class PostgreSqlInboxStorage : IInboxStorage, IInboxClaimStorage
                 var messageType = reader.GetString(1);
                 var payload = reader.GetString(2);
                 var source = reader.IsDBNull(3) ? null : reader.GetString(3);
-                var status = Enum.Parse<InboxStatus>(reader.GetString(4));
+                var status = PostgreSqlCompat.ParseEnum<InboxStatus>(reader.GetString(4));
                 var receivedAt = reader.GetFieldValue<DateTimeOffset>(5);
                 var processedAt = reader.IsDBNull(6) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(6);
                 var error = reader.IsDBNull(7) ? null : reader.GetString(7);

@@ -47,7 +47,14 @@ public sealed class RingBuffer<T> where T : class
         BufferSize = bufferSize;
         _entries = new T[bufferSize];
         _bufferMask = bufferSize - 1;
+#if NET6_0_OR_GREATER
         ArgumentNullException.ThrowIfNull(eventFactory);
+#else
+        if (eventFactory is null)
+        {
+            throw new ArgumentNullException(nameof(eventFactory));
+        }
+#endif
 
         // Pre-allocate all entries to avoid allocation during publishing
         for (int i = 0; i < bufferSize; i++)

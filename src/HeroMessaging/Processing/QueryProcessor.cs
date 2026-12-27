@@ -69,6 +69,7 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
         object? handler = null;
         MethodInfo? handleMethod = null;
         Func<object, CancellationToken, Task<TResponse>>? generated = null;
+#if NETCOREAPP3_0_OR_GREATER
         if (RuntimeFeature.IsDynamicCodeSupported)
         {
             // Preserve the existing manual-registration path on JIT runtimes.
@@ -79,6 +80,9 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
             // Resolve before waiting to preserve handler lifetime and failure ordering.
             generated = ResolveGeneratedHandler(query);
         }
+#else
+        (handler, handleMethod) = ResolveDynamicHandler(query);
+#endif
 
         await _processingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -109,11 +113,26 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
         }
     }
     private static Task<TResponse> Invoke<TResponse>(IQuery<TResponse> query, object? handler, MethodInfo? handleMethod,
-        Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken) =>
-        generated is not null
-            ? generated(query, cancellationToken)
-            : (Task<TResponse>)handleMethod!.Invoke(handler, BindingFlags.DoNotWrapExceptions,
-                binder: null, parameters: [query, cancellationToken], culture: null)!;
+        Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken)
+    {
+        if (generated is not null)
+            return generated(query, cancellationToken);
+
+#if NETCOREAPP3_0_OR_GREATER
+        return (Task<TResponse>)handleMethod!.Invoke(handler, BindingFlags.DoNotWrapExceptions,
+            binder: null, parameters: [query, cancellationToken], culture: null)!;
+#else
+        try
+        {
+            return (Task<TResponse>)handleMethod!.Invoke(handler, [query, cancellationToken])!;
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
+            throw;
+        }
+#endif
+    }
 
     private async Task<TResponse> InvokeIdempotentAsync<TResponse>(IQuery<TResponse> query, object? handler,
         MethodInfo? handleMethod, Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken)
@@ -188,6 +207,7 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
         }
     }
 
+#if NETCOREAPP3_0_OR_GREATER
     private Func<object, CancellationToken, Task<TResponse>> ResolveGeneratedHandler<TResponse>(IQuery<TResponse> query)
     {
         if (_serviceProvider is IKeyedServiceProvider keyedProvider &&
@@ -199,6 +219,7 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
 
         throw new InvalidOperationException($"No generated handler found for query type {query.GetType().Name}. Use AddGeneratedHandlers for NativeAOT query dispatch.");
     }
+#endif
 
     private (object Handler, MethodInfo Method) ResolveDynamicHandler<TResponse>(IQuery<TResponse> query)
     {
@@ -221,6 +242,6 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
     {
         _isRunning = false;
         _processingLock.Dispose();
-        return ValueTask.CompletedTask;
+        return CompatibilityHelpers.CompletedValueTask;
     }
 }

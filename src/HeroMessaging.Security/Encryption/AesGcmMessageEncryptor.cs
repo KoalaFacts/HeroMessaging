@@ -57,12 +57,12 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
         var key = new byte[KeySize];
         try
         {
-            RandomNumberGenerator.Fill(key);
+            CryptoCompat.FillRandom(key);
             return new AesGcmMessageEncryptor(key, keyId);
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(key);
+            CryptoCompat.ZeroMemory(key);
         }
     }
     /// <summary>
@@ -90,10 +90,7 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
             var ciphertext = new byte[plaintext.Length];
             var tag = new byte[TagSize];
 
-            using (var aes = new AesGcm(_key, TagSize))
-            {
-                aes.Encrypt(nonce, plaintext, ciphertext, tag);
-            }
+            CryptoCompat.EncryptAesGcm(_key, TagSize, nonce, plaintext, ciphertext, tag);
 
             var encryptedData = new EncryptedData(
                 ciphertext,
@@ -132,14 +129,13 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
         {
             var plaintext = new byte[encryptedData.Ciphertext.Length];
 
-            using (var aes = new AesGcm(_key, TagSize))
-            {
-                aes.Decrypt(
-                    encryptedData.InitializationVector,
-                    encryptedData.Ciphertext,
-                    encryptedData.AuthenticationTag,
-                    plaintext);
-            }
+            CryptoCompat.DecryptAesGcm(
+                _key,
+                TagSize,
+                encryptedData.InitializationVector,
+                encryptedData.Ciphertext,
+                encryptedData.AuthenticationTag,
+                plaintext);
 
             return Task.FromResult(plaintext);
         }
@@ -167,12 +163,9 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
         try
         {
             // Generate random nonce
-            RandomNumberGenerator.Fill(iv[..NonceSize]);
+            CryptoCompat.FillRandom(iv[..NonceSize]);
 
-            using (var aes = new AesGcm(_key, TagSize))
-            {
-                aes.Encrypt(iv[..NonceSize], plaintext, ciphertext[..plaintext.Length], tag[..TagSize]);
-            }
+            CryptoCompat.EncryptAesGcm(_key, TagSize, iv[..NonceSize], plaintext, ciphertext[..plaintext.Length], tag[..TagSize]);
 
             return plaintext.Length;
         }
@@ -216,10 +209,7 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
 
         try
         {
-            using (var aes = new AesGcm(_key, TagSize))
-            {
-                aes.Decrypt(iv[..NonceSize], ciphertext, tag[..TagSize], plaintext[..ciphertext.Length]);
-            }
+            CryptoCompat.DecryptAesGcm(_key, TagSize, iv[..NonceSize], ciphertext, tag[..TagSize], plaintext[..ciphertext.Length]);
 
             return ciphertext.Length;
         }
@@ -254,12 +244,12 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
         if (_disposed) return;
 
         // Securely clear the key from memory
-        CryptographicOperations.ZeroMemory(_key);
+        CryptoCompat.ZeroMemory(_key);
         _disposed = true;
     }
 
     private void ThrowIfDisposed()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        CryptoCompat.ThrowIfDisposed(_disposed, this);
     }
 }

@@ -42,7 +42,7 @@ public sealed class TimeoutBlockingWaitStrategy : IWaitStrategy, IBackpressureWa
                     continue;
                 }
 
-                var remaining = _timeout - Stopwatch.GetElapsedTime(startedAt);
+                var remaining = _timeout - GetElapsedTime(startedAt);
                 if (remaining <= TimeSpan.Zero || !Monitor.Wait(_lock, remaining))
                 {
                     throw new TimeoutException(
@@ -62,13 +62,23 @@ public sealed class TimeoutBlockingWaitStrategy : IWaitStrategy, IBackpressureWa
             {
                 var remaining = _timeout == Timeout.InfiniteTimeSpan
                     ? CapacityCheckInterval
-                    : _timeout - Stopwatch.GetElapsedTime(startedAt);
+                    : _timeout - GetElapsedTime(startedAt);
                 if (remaining <= TimeSpan.Zero)
                     throw new TimeoutException($"Timeout waiting for ring buffer capacity after {_timeout}");
 
                 Monitor.Wait(_lock, remaining < CapacityCheckInterval ? remaining : CapacityCheckInterval);
             }
         }
+    }
+
+    private static TimeSpan GetElapsedTime(long startingTimestamp)
+    {
+#if NET7_0_OR_GREATER
+        return Stopwatch.GetElapsedTime(startingTimestamp);
+#else
+        long delta = Stopwatch.GetTimestamp() - startingTimestamp;
+        return TimeSpan.FromTicks((long)(delta * ((double)TimeSpan.TicksPerSecond / Stopwatch.Frequency)));
+#endif
     }
 
     /// <summary>

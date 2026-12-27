@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -121,12 +122,12 @@ public class ConnectionHealthMonitor(
                 // Cleanup old metrics
                 CleanupOldMetrics();
 
-                await Task.Delay(_options.HealthCheckInterval, _timeProvider, stoppingToken);
+                await CompatibilityHelpers.DelayAsync(_options.HealthCheckInterval, _timeProvider, stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogError(ex, "Error during connection health monitoring");
-                await Task.Delay(TimeSpan.FromMinutes(1), _timeProvider, stoppingToken);
+                await CompatibilityHelpers.DelayAsync(TimeSpan.FromMinutes(1), _timeProvider, stoppingToken);
             }
         }
     }

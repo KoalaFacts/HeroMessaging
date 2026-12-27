@@ -86,8 +86,11 @@ internal sealed class ConsumerRetryAttempts(int capacity = ConsumerRetryAttempts
 
         lock (_lock)
         {
-            if (_entries.Remove(messageId, out var node))
+            if (_entries.TryGetValue(messageId, out var node))
+            {
+                _entries.Remove(messageId);
                 _order.Remove(node);
+            }
         }
     }
 
@@ -107,6 +110,6 @@ internal sealed class ConsumerRetryAttempts(int capacity = ConsumerRetryAttempts
             _ => null
         };
 
-        return count is { } known ? (int)Math.Clamp(known, 0L, int.MaxValue) : null;
+        return count is { } known ? (int)RabbitMqCompat.Clamp(known, 0L, int.MaxValue) : null;
     }
 }

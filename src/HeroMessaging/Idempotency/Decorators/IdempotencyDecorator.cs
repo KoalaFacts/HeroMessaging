@@ -61,18 +61,18 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
     // reflection selected before.
     private static readonly Dictionary<string, Func<string?, Exception>> AllowedExceptionTypes = new(StringComparer.Ordinal)
     {
-        [typeof(ArgumentException).FullName!] = message => new ArgumentException(message),
-        [typeof(ArgumentNullException).FullName!] = message => new ArgumentNullException(message),
-        [typeof(ArgumentOutOfRangeException).FullName!] = message => new ArgumentOutOfRangeException(message),
-        [typeof(InvalidOperationException).FullName!] = message => new InvalidOperationException(message),
-        [typeof(NotSupportedException).FullName!] = message => new NotSupportedException(message),
-        [typeof(NotImplementedException).FullName!] = message => new NotImplementedException(message),
-        [typeof(FormatException).FullName!] = message => new FormatException(message),
-        [typeof(KeyNotFoundException).FullName!] = message => new KeyNotFoundException(message),
-        [typeof(UnauthorizedAccessException).FullName!] = message => new UnauthorizedAccessException(message),
-        [typeof(TimeoutException).FullName!] = message => new TimeoutException(message),
-        [typeof(OperationCanceledException).FullName!] = message => new OperationCanceledException(message),
-        [typeof(TaskCanceledException).FullName!] = message => new TaskCanceledException(message),
+        [typeof(ArgumentException).FullName ?? nameof(ArgumentException)] = message => new ArgumentException(message),
+        [typeof(ArgumentNullException).FullName ?? nameof(ArgumentNullException)] = message => new ArgumentNullException(message),
+        [typeof(ArgumentOutOfRangeException).FullName ?? nameof(ArgumentOutOfRangeException)] = message => new ArgumentOutOfRangeException(message),
+        [typeof(InvalidOperationException).FullName ?? nameof(InvalidOperationException)] = message => new InvalidOperationException(message),
+        [typeof(NotSupportedException).FullName ?? nameof(NotSupportedException)] = message => new NotSupportedException(message),
+        [typeof(NotImplementedException).FullName ?? nameof(NotImplementedException)] = message => new NotImplementedException(message),
+        [typeof(FormatException).FullName ?? nameof(FormatException)] = message => new FormatException(message),
+        [typeof(KeyNotFoundException).FullName ?? nameof(KeyNotFoundException)] = message => new KeyNotFoundException(message),
+        [typeof(UnauthorizedAccessException).FullName ?? nameof(UnauthorizedAccessException)] = message => new UnauthorizedAccessException(message),
+        [typeof(TimeoutException).FullName ?? nameof(TimeoutException)] = message => new TimeoutException(message),
+        [typeof(OperationCanceledException).FullName ?? nameof(OperationCanceledException)] = message => new OperationCanceledException(message),
+        [typeof(TaskCanceledException).FullName ?? nameof(TaskCanceledException)] = message => new TaskCanceledException(message),
     };
 
     private readonly IIdempotencyStore _store;
@@ -101,7 +101,7 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _policy = policy ?? throw new ArgumentNullException(nameof(policy));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        ArgumentNullException.ThrowIfNull(timeProvider);
+        CompatibilityHelpers.ThrowIfNull(timeProvider);
     }
 
     /// <inheritdoc />

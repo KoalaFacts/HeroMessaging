@@ -110,7 +110,7 @@ internal sealed class QueueWorker
                 }
                 else
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(ProcessingConstants.EmptyQueuePollDelayMs), _timeProvider, cancellationToken);
+                    await CompatibilityHelpers.DelayAsync(TimeSpan.FromMilliseconds(ProcessingConstants.EmptyQueuePollDelayMs), _timeProvider, cancellationToken);
                 }
             }
             catch (OperationCanceledException)
@@ -122,7 +122,7 @@ internal sealed class QueueWorker
                 _logger.LogError(ex, "Error polling queue {QueueName}", _queueName);
                 try
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(ProcessingConstants.ErrorRecoveryDelayMs), _timeProvider, cancellationToken);
+                    await CompatibilityHelpers.DelayAsync(TimeSpan.FromMilliseconds(ProcessingConstants.ErrorRecoveryDelayMs), _timeProvider, cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {

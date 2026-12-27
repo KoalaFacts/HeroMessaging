@@ -137,7 +137,7 @@ internal sealed class ExternalOutboxDelivery(
         {
             while (!delivery.IsCancellationRequested)
             {
-                await Task.Delay(LeaseRenewalInterval, timeProvider, delivery.Token).ConfigureAwait(false);
+                await CompatibilityHelpers.DelayAsync(LeaseRenewalInterval, timeProvider, delivery.Token).ConfigureAwait(false);
                 if (!await storage.RenewExternalAsync(entryId, token, LeaseDuration, delivery.Token).ConfigureAwait(false))
                 {
                     logger.LogWarning("Outbox lease for {EntryId} could not be renewed", entryId);

@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions;
 
 namespace HeroMessaging.Utilities;
@@ -14,7 +15,7 @@ public static class OutboxAddressValidator
     /// <param name="options">The outbox options.</param>
     public static bool IsExternal(OutboxOptions options)
     {
-        ArgumentNullException.ThrowIfNull(options);
+        CompatibilityHelpers.ThrowIfNull(options);
         return options.Destination is not null || options.Topic is not null;
     }
 
@@ -26,7 +27,7 @@ public static class OutboxAddressValidator
     /// <exception cref="ArgumentException">The delivery address is invalid; the message says how to fix it.</exception>
     public static void Validate(OutboxOptions options)
     {
-        ArgumentNullException.ThrowIfNull(options);
+        CompatibilityHelpers.ThrowIfNull(options);
         if (options.Destination is not null && options.Topic is not null)
             throw new ArgumentException("An outbox entry is either sent to a queue (Destination) or published to a topic (Topic), not both. Remove one of them.", nameof(options));
         if (options.RoutingKey is not null && options.Topic is null)

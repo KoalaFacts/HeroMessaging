@@ -118,9 +118,9 @@ public static class HeroMessagingInstrumentation
 
             if (message.Metadata != null)
             {
-                foreach (var (key, value) in message.Metadata)
+                foreach (var entry in message.Metadata)
                 {
-                    activity.SetTag($"messaging.metadata.{key}", value?.ToString());
+                    activity.SetTag($"messaging.metadata.{entry.Key}", entry.Value?.ToString());
                 }
             }
         }

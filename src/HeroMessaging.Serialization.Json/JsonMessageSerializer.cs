@@ -58,7 +58,7 @@ public class JsonMessageSerializer(
     {
         if (message == null) return 0;
 
-        var bufferWriter = new ArrayBufferWriter<byte>(destination.Length);
+        using var bufferWriter = new PooledByteBufferWriter(destination.Length);
         using var writer = new Utf8JsonWriter(bufferWriter);
         JsonSerializer.Serialize(writer, message, _jsonOptions);
         writer.Flush();

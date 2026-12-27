@@ -71,7 +71,7 @@ public class SqlServerSchemaInitializer : IDbSchemaInitializer
         {
             if (!_connectionProvider.IsSharedConnection)
             {
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
             }
         }
     }
@@ -90,7 +90,7 @@ public class SqlServerSchemaInitializer : IDbSchemaInitializer
         {
             if (!_connectionProvider.IsSharedConnection)
             {
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
             }
         }
     }

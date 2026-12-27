@@ -234,7 +234,7 @@ public class SqlServerQueueStorage : IQueueStorage
                 using var reader = await selectCommand.ExecuteReaderAsync(cancellationToken);
                 if (!await reader.ReadAsync(cancellationToken))
                 {
-                    await reader.CloseAsync();
+                    await SqlServerCompat.CloseAsync(reader);
                     if (transaction == null) localTransaction.Rollback();
                     return null;
                 }
@@ -248,7 +248,7 @@ public class SqlServerQueueStorage : IQueueStorage
                 var dequeueCount = reader.GetInt32(6);
                 var delayMinutes = reader.IsDBNull(7) ? (int?)null : reader.GetInt32(7);
 
-                await reader.CloseAsync();
+                await SqlServerCompat.CloseAsync(reader);
 
                 // Update dequeue count and visibility timeout
                 var updateSql = $"""

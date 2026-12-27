@@ -358,13 +358,13 @@ public class SqlServerSagaRepository<TSaga> : ISagaRepository<TSaga>, IDisposabl
             updateCommand.Parameters.Add("@SagaData", SqlDbType.NVarChar, -1).Value = _jsonSerializer.SerializeToString(saga, SharedJsonOptions);
 
             await updateCommand.ExecuteNonQueryAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            await SqlServerCompat.CommitAsync(transaction, cancellationToken);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException
                                     and not StackOverflowException
                                     and not ThreadAbortException)
         {
-            await transaction.RollbackAsync(cancellationToken);
+            await SqlServerCompat.RollbackAsync(transaction, cancellationToken);
             throw;
         }
     }

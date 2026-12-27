@@ -79,7 +79,7 @@ public class SqlServerUnitOfWork : IUnitOfWork
             await _connection.OpenAsync(cancellationToken);
         }
 
-        _transaction = (SqlTransaction)await _connection.BeginTransactionAsync(isolationLevel, cancellationToken);
+        _transaction = await SqlServerCompat.BeginTransactionAsync(_connection, isolationLevel, cancellationToken);
     }
     /// <summary>
     /// Executes commit async.
@@ -94,11 +94,11 @@ public class SqlServerUnitOfWork : IUnitOfWork
 
         try
         {
-            await _transaction.CommitAsync(cancellationToken);
+            await SqlServerCompat.CommitAsync(_transaction, cancellationToken);
         }
         finally
         {
-            await _transaction.DisposeAsync();
+            await SqlServerCompat.DisposeAsync(_transaction);
             _transaction = null;
             _savepoints.Clear();
         }
@@ -116,11 +116,11 @@ public class SqlServerUnitOfWork : IUnitOfWork
 
         try
         {
-            await _transaction.RollbackAsync(cancellationToken);
+            await SqlServerCompat.RollbackAsync(_transaction, cancellationToken);
         }
         finally
         {
-            await _transaction.DisposeAsync();
+            await SqlServerCompat.DisposeAsync(_transaction);
             _transaction = null;
             _savepoints.Clear();
         }
@@ -146,7 +146,7 @@ public class SqlServerUnitOfWork : IUnitOfWork
             throw new InvalidOperationException($"Savepoint '{savepointName}' already exists");
         }
 
-        await _transaction.SaveAsync(savepointName, cancellationToken);
+        await SqlServerCompat.SaveAsync(_transaction, savepointName, cancellationToken);
         _savepoints.Add(savepointName);
     }
     /// <summary>
@@ -165,7 +165,7 @@ public class SqlServerUnitOfWork : IUnitOfWork
             throw new InvalidOperationException($"Savepoint '{savepointName}' does not exist");
         }
 
-        await _transaction.RollbackAsync(savepointName, cancellationToken);
+        await SqlServerCompat.RollbackAsync(_transaction, savepointName, cancellationToken);
 
         // Remove this savepoint and all later ones
         var index = _savepoints.IndexOf(savepointName);
@@ -184,8 +184,8 @@ public class SqlServerUnitOfWork : IUnitOfWork
         {
             if (_transaction != null)
             {
-                await _transaction.RollbackAsync();
-                await _transaction.DisposeAsync();
+                await SqlServerCompat.RollbackAsync(_transaction);
+                await SqlServerCompat.DisposeAsync(_transaction);
             }
         }
         catch
@@ -196,7 +196,7 @@ public class SqlServerUnitOfWork : IUnitOfWork
         {
             if (_connection?.State == ConnectionState.Open)
             {
-                await _connection.CloseAsync();
+                await SqlServerCompat.CloseAsync(_connection);
             }
             _connection?.Dispose();
             _disposed = true;

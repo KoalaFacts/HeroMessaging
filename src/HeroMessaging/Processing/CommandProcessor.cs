@@ -280,6 +280,6 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     {
         _isRunning = false;
         _processingLock.Dispose();
-        return ValueTask.CompletedTask;
+        return CompatibilityHelpers.CompletedValueTask;
     }
 }

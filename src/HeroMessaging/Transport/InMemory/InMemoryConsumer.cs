@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using System.Diagnostics;
 using System.Threading.Channels;
 using HeroMessaging.Abstractions.Observability;
@@ -437,7 +438,7 @@ internal class InMemoryConsumer : ITransportConsumer
                 while (remaining > TimeSpan.Zero)
                 {
                     var segment = remaining > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : remaining;
-                    await Task.Delay(segment, _timeProvider, _retryDelayCts.Token);
+                    await CompatibilityHelpers.DelayAsync(segment, _timeProvider, _retryDelayCts.Token);
                     remaining -= segment;
                 }
             }

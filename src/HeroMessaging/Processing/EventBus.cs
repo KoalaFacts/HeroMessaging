@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
@@ -172,7 +173,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     private async Task<EventPublishReceipt> PublishAndWaitCoreAsync(IEvent @event, CancellationToken handlerToken,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(@event);
+        CompatibilityHelpers.ThrowIfNull(@event);
         cancellationToken.ThrowIfCancellationRequested();
         var messageId = @event.MessageId;
         var handlerType = HandlerTypeCache.GetEventHandlerType(@event.GetType());

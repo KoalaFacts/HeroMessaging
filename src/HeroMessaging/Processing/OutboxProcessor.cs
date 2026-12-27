@@ -50,7 +50,7 @@ public class OutboxProcessor : PollingBackgroundServiceBase<OutboxWorkItem>, IOu
         : base(logger, timeProvider, maxDegreeOfParallelism: Environment.ProcessorCount, boundedCapacity: 100)
     {
         var configuredMaxDeliveries = processingOptions?.ExternalOutboxMaxConcurrency ?? 4;
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(configuredMaxDeliveries);
+        CompatibilityHelpers.ThrowIfNegativeOrZero(configuredMaxDeliveries);
         _maxExternalDeliveries = Math.Min(configuredMaxDeliveries, Environment.ProcessorCount);
         _outboxStorage = outboxStorage;
         _externalStorage = outboxStorage as IExternalOutboxStorage;

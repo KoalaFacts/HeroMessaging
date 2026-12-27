@@ -217,7 +217,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
         using var connection = new SqlConnection(_options.ConnectionString);
         await connection.OpenAsync(cancellationToken);
 
-        using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        using var transaction = await SqlServerCompat.BeginTransactionAsync(connection, cancellationToken);
 
         var sql = $"SELECT TOP(@Limit) * FROM {_tableName} WHERE 1=1";
 
@@ -271,7 +271,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
             entries.Add(MapToEntry(reader));
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await SqlServerCompat.CommitAsync(transaction, cancellationToken);
         return entries;
     }
     /// <summary>
@@ -284,7 +284,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
         using var connection = new SqlConnection(_options.ConnectionString);
         await connection.OpenAsync(cancellationToken);
 
-        using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        using var transaction = await SqlServerCompat.BeginTransactionAsync(connection, cancellationToken);
 
         // Select and lock messages for processing
         var selectSql = $"""
@@ -356,7 +356,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
             await updateCommand.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        await transaction.CommitAsync(cancellationToken);
+        await SqlServerCompat.CommitAsync(transaction, cancellationToken);
         return entries;
     }
     /// <summary>

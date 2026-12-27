@@ -28,7 +28,7 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     /// </summary>
     public string SerializeToString(object value, JsonSerializerOptions? options = null)
     {
-        var bufferWriter = new ArrayBufferWriter<byte>();
+        using var bufferWriter = new PooledByteBufferWriter();
 
         var writerOptions = new JsonWriterOptions
         {
@@ -43,7 +43,11 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 
         // Convert UTF-8 bytes to string
         var utf8Bytes = bufferWriter.WrittenSpan;
+#if NETSTANDARD2_0
+        return Encoding.UTF8.GetString(utf8Bytes.ToArray());
+#else
         return Encoding.UTF8.GetString(utf8Bytes);
+#endif
     }
 
     /// <summary>
@@ -52,7 +56,7 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     /// </summary>
     public string SerializeToString<T>(T value, JsonSerializerOptions? options = null)
     {
-        var bufferWriter = new ArrayBufferWriter<byte>();
+        using var bufferWriter = new PooledByteBufferWriter();
 
         var writerOptions = new JsonWriterOptions
         {
@@ -67,7 +71,11 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 
         // Convert UTF-8 bytes to string
         var utf8Bytes = bufferWriter.WrittenSpan;
+#if NETSTANDARD2_0
+        return Encoding.UTF8.GetString(utf8Bytes.ToArray());
+#else
         return Encoding.UTF8.GetString(utf8Bytes);
+#endif
     }
 
     /// <summary>
@@ -76,7 +84,7 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     /// </summary>
     public string SerializeToString(object value, Type type, JsonSerializerOptions? options = null)
     {
-        var bufferWriter = new ArrayBufferWriter<byte>();
+        using var bufferWriter = new PooledByteBufferWriter();
 
         var writerOptions = new JsonWriterOptions
         {
@@ -91,9 +99,14 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 
         // Convert UTF-8 bytes to string
         var utf8Bytes = bufferWriter.WrittenSpan;
+#if NETSTANDARD2_0
+        return Encoding.UTF8.GetString(utf8Bytes.ToArray());
+#else
         return Encoding.UTF8.GetString(utf8Bytes);
+#endif
     }
 
+#if !NETSTANDARD2_0
     /// <summary>
     /// Serializes an object to JSON UTF-8 bytes and writes to an ArrayBufferWriter.
     /// Allows caller to reuse the buffer or convert to string as needed.
@@ -109,6 +122,7 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
         using var writer = new Utf8JsonWriter(buffer, writerOptions);
         JsonSerializer.Serialize(writer, value, options);
     }
+#endif
 
     /// <summary>
     /// Deserializes JSON from a UTF-8 string using span-based APIs with pooled buffers.
@@ -126,7 +140,13 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
         {
             // Use stack allocation for small JSON (<= 1KB)
             Span<byte> utf8Bytes = stackalloc byte[maxByteCount];
+#if NETSTANDARD2_0
+            var rawBytes = Encoding.UTF8.GetBytes(json);
+            rawBytes.AsSpan().CopyTo(utf8Bytes);
+            var bytesWritten = rawBytes.Length;
+#else
             var bytesWritten = Encoding.UTF8.GetBytes(json, utf8Bytes);
+#endif
 
             var reader = new Utf8JsonReader(utf8Bytes[..bytesWritten]);
             return JsonSerializer.Deserialize<T>(ref reader, options);
@@ -158,7 +178,13 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
         {
             // Use stack allocation for small JSON (<= 1KB)
             Span<byte> utf8Bytes = stackalloc byte[maxByteCount];
+#if NETSTANDARD2_0
+            var rawBytes = Encoding.UTF8.GetBytes(json);
+            rawBytes.AsSpan().CopyTo(utf8Bytes);
+            var bytesWritten = rawBytes.Length;
+#else
             var bytesWritten = Encoding.UTF8.GetBytes(json, utf8Bytes);
+#endif
 
             var reader = new Utf8JsonReader(utf8Bytes[..bytesWritten]);
             return JsonSerializer.Deserialize(ref reader, type, options);
@@ -181,7 +207,7 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     /// </summary>
     public int GetJsonByteCount<T>(T value, JsonSerializerOptions? options = null)
     {
-        var bufferWriter = new ArrayBufferWriter<byte>();
+        using var bufferWriter = new PooledByteBufferWriter();
 
         var writerOptions = new JsonWriterOptions
         {

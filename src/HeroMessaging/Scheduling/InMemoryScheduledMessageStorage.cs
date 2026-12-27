@@ -71,7 +71,7 @@ public sealed class InMemoryScheduledMessageStorage : IScheduledMessageStorage
     public Task<ScheduledMessageEntry?> GetAsync(Guid scheduleId, CancellationToken cancellationToken = default)
     {
         _storage.TryGetValue(scheduleId, out var entry);
-        return Task.FromResult(entry);
+        return Task.FromResult<ScheduledMessageEntry?>(entry);
     }
     /// <summary>
     /// Executes cancel async.

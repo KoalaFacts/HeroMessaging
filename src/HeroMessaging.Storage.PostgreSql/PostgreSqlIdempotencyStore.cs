@@ -156,7 +156,7 @@ public sealed class PostgreSqlIdempotencyStore : IIdempotencyStore
                 ON {_tableName}(expires_at);
             """;
 
-        await using var command = new NpgsqlCommand(createTableSql, connection);
+        using var command = new NpgsqlCommand(createTableSql, connection);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -191,7 +191,7 @@ public sealed class PostgreSqlIdempotencyStore : IIdempotencyStore
             await using var connection = new NpgsqlConnection(_connectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-            await using var command = new NpgsqlCommand(sql, connection);
+            using var command = new NpgsqlCommand(sql, connection);
             command.Parameters.AddWithValue(idempotencyKey);
             command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
 
@@ -260,7 +260,7 @@ public sealed class PostgreSqlIdempotencyStore : IIdempotencyStore
             await using var connection = new NpgsqlConnection(_connectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-            await using var command = new NpgsqlCommand(sql, connection);
+            using var command = new NpgsqlCommand(sql, connection);
             command.Parameters.AddWithValue(idempotencyKey);
             command.Parameters.AddWithValue((short)IdempotencyStatus.Success);
             command.Parameters.AddWithValue((object?)serializedResult ?? DBNull.Value);
@@ -316,7 +316,7 @@ public sealed class PostgreSqlIdempotencyStore : IIdempotencyStore
             await using var connection = new NpgsqlConnection(_connectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-            await using var command = new NpgsqlCommand(sql, connection);
+            using var command = new NpgsqlCommand(sql, connection);
             command.Parameters.AddWithValue(idempotencyKey);
             command.Parameters.AddWithValue((short)IdempotencyStatus.Failure);
             command.Parameters.AddWithValue((object?)exception.GetType().FullName ?? DBNull.Value);
@@ -358,7 +358,7 @@ public sealed class PostgreSqlIdempotencyStore : IIdempotencyStore
             await using var connection = new NpgsqlConnection(_connectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-            await using var command = new NpgsqlCommand(sql, connection);
+            using var command = new NpgsqlCommand(sql, connection);
             command.Parameters.AddWithValue(idempotencyKey);
             command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
 
@@ -391,7 +391,7 @@ public sealed class PostgreSqlIdempotencyStore : IIdempotencyStore
             await using var connection = new NpgsqlConnection(_connectionString);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
 
-            await using var command = new NpgsqlCommand(sql, connection);
+            using var command = new NpgsqlCommand(sql, connection);
             command.Parameters.AddWithValue(_timeProvider.GetUtcNow());
 
             var rowCount = Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
@@ -433,7 +433,7 @@ public sealed class PostgreSqlIdempotencyStore : IIdempotencyStore
     /// <returns>The deserialized object, or null if the JSON is null or empty.</returns>
     private object? DeserializeResult(string? json)
     {
-        if (string.IsNullOrEmpty(json))
+        if (json is null || json.Length == 0)
             return null;
 
         try

@@ -26,7 +26,16 @@ public sealed class MultiProducerSequencer : Sequencer
     {
         _availableBuffer = new int[bufferSize];
         _indexMask = bufferSize - 1;
+#if NETCOREAPP3_0_OR_GREATER
         _indexShift = BitOperations.Log2((uint)bufferSize);
+#else
+        int shift = 0;
+        for (int size = bufferSize; size > 1; size >>= 1)
+        {
+            shift++;
+        }
+        _indexShift = shift;
+#endif
         InitializeAvailableBuffer();
     }
 
