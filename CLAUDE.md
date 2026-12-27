@@ -1,6 +1,6 @@
 # HeroMessaging Development Guidelines for Claude Code
 
-Development guidelines for Claude Code and AI assistants. Last updated: 2026-11-06
+Development guidelines for Claude Code and AI assistants. Last updated: 2026-12-26
 
 ## Constitutional Principles
 1. **Code Quality & Maintainability**: SOLID principles, clear naming, low complexity
@@ -15,8 +15,8 @@ The scheduled development task follows `.claude/skills/advance-heromessaging` (g
 
 ## Active Technologies
 - **Language**: C# 14 (`LangVersion` 14.0 in Directory.Build.props), .NET multi-target (net8.0, net9.0, net10.0, net11.0; benchmark projects stay on net8.0–net10.0 until BenchmarkDotNet supports .NET 11); the source generator targets netstandard2.0 with `LangVersion` latest
-- **Testing**: Xunit.v3, BenchmarkDotNet, Coverlet, ReportGenerator
-- **Build**: MSBuild, Directory.Build.props for shared configuration
+- **Testing**: Xunit.v3, Microsoft.Testing.Platform (configured via `global.json`), BenchmarkDotNet, Coverlet, ReportGenerator
+- **Build**: MSBuild, `Directory.Build.props` for shared configuration, `Directory.Packages.props` for Central Package Management (`ManagePackageVersionsCentrally` + `CentralPackageTransitivePinningEnabled`)
 - **CI/CD**: GitHub Actions with cross-platform matrix testing
 - **Dependencies**: Microsoft.Extensions.* (core), PolySharp (polyfills)
 
@@ -182,7 +182,7 @@ The idempotency framework provides exactly-once semantics for at-least-once deli
 
 ### Implementation Status
 - **Phase 1 (Complete)**: Core abstractions, in-memory storage, unit tests
-- **Phase 2 (Partial)**: Configuration API (`WithIdempotency`) and SQL Server/PostgreSQL storage exist with integration tests; `EventBus` applies the decorator through `MessageProcessingPipelineBuilder.UseIdempotency()` with handler-scoped keys, and `CommandProcessor` deduplicates commands with and without a response the same way (a redelivered command with a response returns the cached response); `QueryProcessor` deduplicates queries by message with keys naming the query type; Inbox and transport consumers are not deduplicated by this framework yet (step 3b-2)
+- **Phase 2 (Partial)**: Configuration API (`WithIdempotency`) and SQL Server/PostgreSQL storage exist with integration tests; `EventBus` applies the decorator through `MessageProcessingPipelineBuilder.UseIdempotency()` with handler-scoped keys and runs each handler in its own transaction with commit-deferred success records when `WithTransactions()` is configured (R13 step 3b-2a), and `CommandProcessor` deduplicates commands with and without a response the same way (a redelivered command with a response returns the cached response); `QueryProcessor` deduplicates queries by message with keys naming the query type; Inbox and transport consumers are not deduplicated by this framework yet (step 3b-2b)
 - **Phase 3 (Planned)**: Advanced key generators, concurrency handling, benchmarks
 - **Phase 4 (Planned)**: Documentation, samples, performance optimization
 
@@ -284,17 +284,18 @@ services.AddHeroMessaging(builder =>
     });
 });
 ```
-For durable storage, call `services.AddSqlServerIdempotencyStore(...)` or `services.AddPostgreSqlIdempotencyStore(...)` before `WithIdempotency`; the builder registers its defaults with `TryAdd`. The builder also registers a `Func<IMessageProcessor, IdempotencyDecorator>` factory for manual pipelines. `EventBus` inserts the decorator automatically (after validation, before error handling/retry) with keys `{configured key}:handler:{handler type}`; `CommandProcessor` does the same for commands with and without a response, and under `WithTransactions()`/`WithCommandTransactions()` writes the success record only after the transaction commits; `QueryProcessor` deduplicates queries with keys `{configured key}:handler:{query type}`.
+For durable storage, call `services.AddSqlServerIdempotencyStore(...)` or `services.AddPostgreSqlIdempotencyStore(...)` before `WithIdempotency`; the builder registers its defaults with `TryAdd`. The builder also registers a `Func<IMessageProcessor, IdempotencyDecorator>` factory for manual pipelines. `EventBus` inserts the decorator automatically (after validation, before error handling/retry) with keys `{configured key}:handler:{handler type}`, and under `WithTransactions()` runs each handler in its own transaction while deferring success records until commit (clearing any inherited `IdempotencyCommitScope` at the `ActionBlock` boundary and marking transaction-layer failures non-cacheable); `CommandProcessor` does the same for commands with and without a response, and under `WithTransactions()`/`WithCommandTransactions()` writes the success record only after the transaction commits; `QueryProcessor` deduplicates queries with keys `{configured key}:handler:{query type}`.
 
 ### Architecture Documentation
 See [ADR 0005: Idempotency Framework](docs/adr/0005-idempotency-framework.md) for comprehensive architecture decisions, trade-offs, and implementation plan.
 
 ## Recent Changes
-1. **Idempotency Framework (Phase 1)**: Core abstractions, in-memory storage and unit tests (2025-11-07)
-2. **Test Suite Implementation**: Comprehensive testing infrastructure with 80%+ coverage
-3. **Performance Benchmarking**: BenchmarkDotNet integration with regression detection
-4. **Cross-Platform CI**: GitHub Actions matrix testing across all supported platforms
-5. **Constitutional Compliance**: Quality gates enforcing testing excellence principles
+1. **R13 step 3b-2a (PR #179, `5370e62`)**: Per-handler `EventBus` transactions under `WithTransactions()`, commit-deferred idempotency success records, cross-`ActionBlock` scope isolation, and non-cacheable transaction-layer failure classification (2026-12-26)
+2. **Phase 3 RSI (PR #180)**: Added `HeroMessaging.RingBuffer` to `HeroMessaging.slnx`, locked `IdempotencyCommitScope` to eliminate the `TryDefer` vs `End`/`CompleteAsync` duplicate-write race, added `CentralPackageManagementTests` architecture guards, and synced docs/skills (2026-12-26)
+3. **C4 Central Package Management (PR #177, `37d1e7a`)**: `Directory.Packages.props` with `CentralPackageTransitivePinningEnabled=true` pinning `System.Text.Json`, `Microsoft.Bcl.Cryptography`, and `System.Security.Cryptography.Pkcs` to `10.0.16`, clearing all 125 `NU1903` warnings; enforced by `CentralPackageManagementTests` (2026-12-26)
+4. **.NET 11 GA & MTP Migration**: Upgraded SDK pin to `11.0.100`, multi-targeted `net8.0;net9.0;net10.0;net11.0` (`LangVersion 14.0`), and migrated tests to `Microsoft.Testing.Platform`
+5. **R13 steps 1–3b-1**: Idempotency wired into `EventBus` (PR #147), commands without response (PR #168), commands with response (PR #173), and queries (PR #174)
+6. **Cross-Platform CI & Quality Gates**: GitHub Actions matrix testing across Windows, Linux, macOS with 80% coverage threshold and In-Process Performance Comparison
 
 ## Plugin Development Guidelines
 - **Isolation**: Each plugin package must be independently buildable and testable
