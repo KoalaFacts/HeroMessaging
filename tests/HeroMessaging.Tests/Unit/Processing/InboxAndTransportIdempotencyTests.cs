@@ -8,7 +8,6 @@ using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Handlers;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Messages;
-using HeroMessaging.Abstractions.Policies;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Serialization;
 using HeroMessaging.Abstractions.Storage;
@@ -16,7 +15,6 @@ using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Configuration;
 using HeroMessaging.Idempotency;
 using HeroMessaging.Idempotency.KeyGeneration;
-using HeroMessaging.Policies;
 using HeroMessaging.Processing;
 using HeroMessaging.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -75,17 +73,29 @@ public sealed class InboxAndTransportIdempotencyTests
     {
         var firstCalls = 0;
         var secondCalls = 0;
+        var firstKeyExistedBeforeSecondAttempt = false;
+        var retryRecordedByInbox = false;
+        var @event = new TestEvent { MessageId = Guid.NewGuid() };
+        var firstKey = $"idempotency:{@event.MessageId}:handler:{typeof(FirstFanOutEventHandler).FullName}";
+
+        IIdempotencyStore? storeRef = null;
+        InboxProcessor? inboxRef = null;
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(TimeProvider.System);
-        // Disable EventBus inner retries so the retry is genuinely driven by InboxProcessor.TryScheduleRetry.
-        services.AddSingleton<IRetryPolicy>(new NoRetryPolicy());
         services.AddSingleton<IEventHandler<TestEvent>>(new FirstFanOutEventHandler(() => Interlocked.Increment(ref firstCalls)));
-        services.AddSingleton<IEventHandler<TestEvent>>(new SecondFanOutEventHandler(() =>
+        services.AddSingleton<IEventHandler<TestEvent>>(new SecondFanOutEventHandler(async () =>
         {
-            if (Interlocked.Increment(ref secondCalls) == 1)
-                return Task.FromException(new TimeoutException("transient downstream timeout"));
-            return Task.CompletedTask;
+            var attempt = Interlocked.Increment(ref secondCalls);
+            if (attempt == 1)
+            {
+                // IOException bypasses EventBus RetryDecorator (ErrorClassifier.IsTransient == false)
+                // yet is treated as transient by DefaultIdempotencyPolicy and InboxProcessor.TryScheduleRetry.
+                throw new IOException("downstream unavailable");
+            }
+
+            firstKeyExistedBeforeSecondAttempt = await storeRef!.ExistsAsync(firstKey, TestContext.Current.CancellationToken);
+            retryRecordedByInbox = inboxRef!.TransientFailureCount > 0;
         }));
         services.AddHeroMessaging()
             .UseInMemoryStorage()
@@ -95,8 +105,9 @@ public sealed class InboxAndTransportIdempotencyTests
 
         await using var provider = services.BuildServiceProvider();
         var storage = provider.GetRequiredService<IInboxStorage>();
+        storeRef = provider.GetRequiredService<IIdempotencyStore>();
         var inbox = provider.GetRequiredService<IInboxProcessor>();
-        var @event = new TestEvent { MessageId = Guid.NewGuid() };
+        inboxRef = Assert.IsType<InboxProcessor>(inbox);
 
         await inbox.StartAsync(TestContext.Current.CancellationToken);
         try
@@ -105,6 +116,8 @@ public sealed class InboxAndTransportIdempotencyTests
 
             var entry = await WaitForInboxStatusAsync(storage, @event.MessageId.ToString(), InboxStatus.Processed, TimeSpan.FromSeconds(10));
             Assert.Equal(InboxStatus.Processed, entry?.Status);
+            Assert.True(retryRecordedByInbox);
+            Assert.True(firstKeyExistedBeforeSecondAttempt);
             Assert.Equal(1, Volatile.Read(ref firstCalls));
             Assert.Equal(2, Volatile.Read(ref secondCalls));
         }

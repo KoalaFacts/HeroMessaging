@@ -261,7 +261,7 @@ internal sealed class IdempotencyBuilder : IIdempotencyBuilder
         for (var i = 0; i < _services.Count; i++)
         {
             var descriptor = _services[i];
-            if (descriptor.ServiceType != typeof(IMessageTransport))
+            if (descriptor.ServiceType != typeof(IMessageTransport) || descriptor.IsKeyedService)
             {
                 continue;
             }
