@@ -103,9 +103,11 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
 
             var startTime = _timeProvider.GetTimestamp();
             Task<TResponse> execution;
+            bool ranToCompletion;
             try
             {
                 execution = Invoke(query, handler, dynamicInvoker, generated, cancellationToken);
+                ranToCompletion = execution.Status == TaskStatus.RanToCompletion;
             }
             catch (OperationCanceledException ex)
             {
@@ -120,7 +122,7 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
                 return Task.FromException<TResponse>(ex);
             }
 
-            if (execution.Status == TaskStatus.RanToCompletion)
+            if (ranToCompletion)
             {
                 var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
                 _metrics.RecordSuccess((long)elapsedMs);

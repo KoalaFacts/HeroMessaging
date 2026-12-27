@@ -93,9 +93,11 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
 
             var startTime = _timeProvider.GetTimestamp();
             Task execution;
+            bool ranToCompletion;
             try
             {
                 execution = invoker.Invoke(handler, command, cancellationToken);
+                ranToCompletion = execution.Status == TaskStatus.RanToCompletion;
             }
             catch (OperationCanceledException ex)
             {
@@ -110,7 +112,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
                 return Task.FromException(ex);
             }
 
-            if (execution.Status == TaskStatus.RanToCompletion)
+            if (ranToCompletion)
             {
                 var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
                 _metrics.RecordSuccess((long)elapsedMs);
@@ -223,9 +225,11 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
 
             var startTime = _timeProvider.GetTimestamp();
             Task<TResponse> execution;
+            bool ranToCompletion;
             try
             {
                 execution = invoker.Invoke(handler, command, cancellationToken);
+                ranToCompletion = execution.Status == TaskStatus.RanToCompletion;
             }
             catch (OperationCanceledException ex)
             {
@@ -240,7 +244,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
                 return Task.FromException<TResponse>(ex);
             }
 
-            if (execution.Status == TaskStatus.RanToCompletion)
+            if (ranToCompletion)
             {
                 var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
                 _metrics.RecordSuccess((long)elapsedMs);

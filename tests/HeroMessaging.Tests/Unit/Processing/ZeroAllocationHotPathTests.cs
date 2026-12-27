@@ -283,6 +283,48 @@ public sealed class ZeroAllocationHotPathTests
         Assert.Equal(1, processor.GetMetrics().FailedCount);
     }
 
+    [Fact]
+    public async Task Processors_NullTaskFromHandler_FaultsAndReleasesLock()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var cmdCalls = 0;
+        var cmdRespCalls = 0;
+        var qryCalls = 0;
+
+        using var provider = new ServiceCollection()
+            .AddSingleton<ICommandHandler<PingCommand>>(new DelegateCommandHandler(_ =>
+                ++cmdCalls == 1 ? null! : Task.CompletedTask))
+            .AddSingleton<ICommandHandler<PingResponseCommand, string>>(new DelegateResponseCommandHandler(_ =>
+                ++cmdRespCalls == 1 ? null! : Task.FromResult("recovered")))
+            .AddSingleton<IQueryHandler<PingQuery, string>>(new DelegateQueryHandler(_ =>
+                ++qryCalls == 1 ? null! : Task.FromResult("recovered")))
+            .BuildServiceProvider();
+
+        await using var cmdProcessor = new CommandProcessor(provider);
+        await using var cmdRespProcessor = new CommandProcessor(provider);
+        await using var qryProcessor = new QueryProcessor(provider);
+
+        var cmdTask = cmdProcessor.SendAsync(new PingCommand(), ct);
+        await Assert.ThrowsAsync<NullReferenceException>(() => cmdTask);
+        Assert.Equal(1, cmdProcessor.GetMetrics().FailedCount);
+        await cmdProcessor.SendAsync(new PingCommand(), ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(1, cmdProcessor.GetMetrics().ProcessedCount);
+
+        var cmdRespTask = cmdRespProcessor.SendAsync(new PingResponseCommand(), ct);
+        await Assert.ThrowsAsync<NullReferenceException>(() => cmdRespTask);
+        Assert.Equal(1, cmdRespProcessor.GetMetrics().FailedCount);
+        var cmdRespResult = await cmdRespProcessor.SendAsync(new PingResponseCommand(), ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal("recovered", cmdRespResult);
+        Assert.Equal(1, cmdRespProcessor.GetMetrics().ProcessedCount);
+
+        var qryTask = qryProcessor.SendAsync(new PingQuery(), ct);
+        await Assert.ThrowsAsync<NullReferenceException>(() => qryTask);
+        Assert.Equal(1, qryProcessor.GetMetrics().FailedCount);
+        var qryResult = await qryProcessor.SendAsync(new PingQuery(), ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal("recovered", qryResult);
+        Assert.Equal(1, qryProcessor.GetMetrics().ProcessedCount);
+    }
+
     private sealed class PingCommand : ICommand
     {
         public Guid MessageId { get; } = Guid.NewGuid();
