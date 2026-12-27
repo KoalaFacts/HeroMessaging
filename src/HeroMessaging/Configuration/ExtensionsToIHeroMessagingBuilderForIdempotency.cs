@@ -52,8 +52,9 @@ public static class ExtensionsToIHeroMessagingBuilderForIdempotency
     /// </list>
     /// <para>
     /// <strong>Transport Consumers</strong>: Any <see cref="IMessageTransport"/> registered before
-    /// <c>WithIdempotency()</c> is automatically wrapped so subscribed consumers deduplicate deliveries
-    /// (preserving <see cref="IConfirmedQueueTransport"/> and <see cref="IConfirmedPublishTransport"/>).
+    /// <c>WithIdempotency()</c> is automatically wrapped in-place (preserving registration order,
+    /// overrides, lifetimes, and <see cref="IConfirmedQueueTransport"/> / <see cref="IConfirmedPublishTransport"/>)
+    /// so subscribed consumers deduplicate deliveries.
     /// Register external transport plugins (such as <c>WithRabbitMq(...)</c>) before calling <c>WithIdempotency()</c>.
     /// </para>
     /// <para>
@@ -255,10 +256,30 @@ internal sealed class IdempotencyBuilder : IIdempotencyBuilder
             };
         });
 
-        // Wrap any already-registered transport so direct transport consumers share idempotency semantics.
-        if (_services.Any(d => d.ServiceType == typeof(IMessageTransport)))
+        // Wrap every already-registered transport in-place so registration order (including overrides
+        // and multi-transport registrations) and service lifetimes are preserved.
+        for (var i = 0; i < _services.Count; i++)
         {
-            _services.Decorate<IMessageTransport>(IdempotentMessageTransportDecorator.WrapIfConfigured);
+            var descriptor = _services[i];
+            if (descriptor.ServiceType != typeof(IMessageTransport))
+            {
+                continue;
+            }
+
+            _services[i] = new ServiceDescriptor(
+                typeof(IMessageTransport),
+                sp =>
+                {
+                    var inner = descriptor.ImplementationFactory is not null
+                        ? (IMessageTransport)descriptor.ImplementationFactory(sp)
+                        : descriptor.ImplementationInstance is not null
+                            ? (IMessageTransport)descriptor.ImplementationInstance
+                            : descriptor.ImplementationType is not null
+                                ? (IMessageTransport)ActivatorUtilities.CreateInstance(sp, descriptor.ImplementationType)
+                                : throw new InvalidOperationException("Unable to resolve original service of type IMessageTransport");
+                    return IdempotentMessageTransportDecorator.WrapIfConfigured(inner, sp);
+                },
+                descriptor.Lifetime);
         }
     }
 }

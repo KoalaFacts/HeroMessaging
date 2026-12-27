@@ -345,7 +345,7 @@ internal class IdempotentMessageTransportDecorator : IMessageTransport
             Timestamp = envelope.Timestamp;
             CorrelationId = envelope.CorrelationId;
             CausationId = envelope.CausationId;
-            Metadata = envelope.Headers.Count > 0 ? new Dictionary<string, object>(envelope.Headers) : null;
+            Metadata = envelope.Headers is { Count: > 0 } ? new Dictionary<string, object>(envelope.Headers) : null;
         }
 
         public bool HasGuidMessageId { get; }

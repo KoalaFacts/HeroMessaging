@@ -352,7 +352,8 @@ public class InboxProcessor : PollingBackgroundServiceBase<InboxEntry>, IInboxPr
 
     /// <summary>
     /// Leaves an entry pending for another attempt when the failure is transient
-    /// (not classified as permanent by <see cref="DefaultIdempotencyPolicy"/>) and attempts remain.
+    /// (not classified as permanent by the registered <see cref="IIdempotencyPolicy"/>, defaulting to
+    /// <see cref="DefaultIdempotencyPolicy"/>) and attempts remain.
     /// An event handler failure wrapped by the dispatcher (<c>[HM-DISPATCH-EVENT-HANDLER]</c>) is classified
     /// by the handler's own exception; any other exception is classified as thrown, so a permanent
     /// exception that wraps a transient cause still fails at once.

@@ -8,6 +8,7 @@ using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Handlers;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Messages;
+using HeroMessaging.Abstractions.Policies;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Serialization;
 using HeroMessaging.Abstractions.Storage;
@@ -15,6 +16,7 @@ using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Configuration;
 using HeroMessaging.Idempotency;
 using HeroMessaging.Idempotency.KeyGeneration;
+using HeroMessaging.Policies;
 using HeroMessaging.Processing;
 using HeroMessaging.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -76,12 +78,10 @@ public sealed class InboxAndTransportIdempotencyTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(TimeProvider.System);
-        services.AddSingleton<IEventHandler<TestEvent>>(new DelegateEventHandler(_ =>
-        {
-            Interlocked.Increment(ref firstCalls);
-            return Task.CompletedTask;
-        }));
-        services.AddSingleton<IEventHandler<TestEvent>>(new DelegateEventHandler(_ =>
+        // Disable EventBus inner retries so the retry is genuinely driven by InboxProcessor.TryScheduleRetry.
+        services.AddSingleton<IRetryPolicy>(new NoRetryPolicy());
+        services.AddSingleton<IEventHandler<TestEvent>>(new FirstFanOutEventHandler(() => Interlocked.Increment(ref firstCalls)));
+        services.AddSingleton<IEventHandler<TestEvent>>(new SecondFanOutEventHandler(() =>
         {
             if (Interlocked.Increment(ref secondCalls) == 1)
                 return Task.FromException(new TimeoutException("transient downstream timeout"));
@@ -250,27 +250,34 @@ public sealed class InboxAndTransportIdempotencyTests
     [Fact]
     public async Task Inbox_ProcessIncomingFromTransactionalCommandHandler_DoesNotLeakAmbientCommitScopeToInboxWorker()
     {
-        var commandCommitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var eventHandled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var eventProcessed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var eventId = Guid.NewGuid();
         var eventKey = $"idempotency:{eventId}:handler:{typeof(DelegateEventHandler).FullName}";
-        var executor = new RecordingTransactionExecutor();
+        var executor = new RecordingTransactionExecutor
+        {
+            ShouldFailCommit = opName => opName.Contains("command TestCommand", StringComparison.Ordinal)
+        };
 
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(TimeProvider.System);
         services.AddSingleton<ITransactionExecutor>(executor);
         services.AddSingleton<IUnitOfWorkFactory, FakeUnitOfWorkFactory>();
-        services.AddSingleton<IEventHandler<TestEvent>>(new DelegateEventHandler(async _ =>
+        services.AddSingleton<IEventHandler<TestEvent>>(new DelegateEventHandler(_ =>
         {
-            await commandCommitted.Task.ConfigureAwait(false);
-            eventHandled.TrySetResult();
+            eventProcessed.TrySetResult();
+            return Task.CompletedTask;
         }));
         services.AddSingleton<ICommandHandler<TestCommand>>(sp =>
             new DelegateCommandHandler(async _ =>
             {
                 var inbox = sp.GetRequiredService<IInboxProcessor>();
+                var storage = sp.GetRequiredService<IInboxStorage>();
                 await inbox.ProcessIncomingAsync(new TestEvent { MessageId = eventId }, cancellationToken: TestContext.Current.CancellationToken);
+                // Wait for the Inbox worker to finish while the outer command's IdempotencyCommitScope is still active.
+                await eventProcessed.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+                var processed = await WaitForInboxStatusAsync(storage, eventId.ToString(), InboxStatus.Processed, TimeSpan.FromSeconds(5));
+                Assert.Equal(InboxStatus.Processed, processed?.Status);
             }));
 
         var builder = services.AddHeroMessaging()
@@ -292,18 +299,15 @@ public sealed class InboxAndTransportIdempotencyTests
         await using var provider = services.BuildServiceProvider();
         var commandProcessor = provider.GetRequiredService<ICommandProcessor>();
         var inbox = provider.GetRequiredService<IInboxProcessor>();
-        var storage = provider.GetRequiredService<IInboxStorage>();
         var store = provider.GetRequiredService<IIdempotencyStore>();
 
         await inbox.StartAsync(TestContext.Current.CancellationToken);
         try
         {
-            await commandProcessor.SendAsync(new TestCommand { MessageId = Guid.NewGuid() }, TestContext.Current.CancellationToken);
-            commandCommitted.TrySetResult();
-            await eventHandled.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+            // Outer command fails commit and discards its own scope; the Inbox event's idempotency record must survive.
+            await Assert.ThrowsAsync<IOException>(() =>
+                commandProcessor.SendAsync(new TestCommand { MessageId = Guid.NewGuid() }, TestContext.Current.CancellationToken));
 
-            var entry = await WaitForInboxStatusAsync(storage, eventId.ToString(), InboxStatus.Processed, TimeSpan.FromSeconds(10));
-            Assert.Equal(InboxStatus.Processed, entry?.Status);
             Assert.True(await store.ExistsAsync(eventKey, TestContext.Current.CancellationToken));
         }
         finally
@@ -867,6 +871,147 @@ public sealed class InboxAndTransportIdempotencyTests
         Assert.Equal(IdempotencyStatus.Success, (await store.GetAsync(key, TestContext.Current.CancellationToken))?.Status);
     }
 
+    [Fact]
+    public async Task TransportConsumer_WithIdempotency_ManualAckCachedFailure_RethrowsWithoutAcknowledging()
+    {
+        var fake = new FakeConfirmedTransport();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IMessageTransport>(fake);
+        services.AddHeroMessaging().WithIdempotency();
+
+        await using var provider = services.BuildServiceProvider();
+        var transport = provider.GetRequiredService<IMessageTransport>();
+
+        var ackCalls = 0;
+        var handlerCalls = 0;
+        fake.AcknowledgeHook = () =>
+        {
+            Interlocked.Increment(ref ackCalls);
+            return Task.CompletedTask;
+        };
+
+        await transport.SubscribeAsync(TransportAddress.Queue("manual-cached-fail"), (_, _, _) =>
+        {
+            Interlocked.Increment(ref handlerCalls);
+            return Task.FromException(new ArgumentException("invalid payload"));
+        }, new ConsumerOptions { AutoAcknowledge = false }, TestContext.Current.CancellationToken);
+
+        var envelope = new TransportEnvelope("OrderCreated", ReadOnlyMemory<byte>.Empty, Guid.NewGuid().ToString());
+        await Assert.ThrowsAsync<ArgumentException>(() => fake.DeliverAsync(envelope, TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<ArgumentException>(() => fake.DeliverAsync(envelope, TestContext.Current.CancellationToken));
+
+        Assert.Equal(1, Volatile.Read(ref handlerCalls));
+        Assert.Equal(0, Volatile.Read(ref ackCalls));
+    }
+
+    [Fact]
+    public async Task TransportConsumer_WithIdempotency_HandlerThrowsInvalidOperationAfterAck_DoesNotCacheFailure()
+    {
+        var fake = new FakeConfirmedTransport();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IMessageTransport>(fake);
+        services.AddHeroMessaging().WithIdempotency();
+
+        await using var provider = services.BuildServiceProvider();
+        var transport = provider.GetRequiredService<IMessageTransport>();
+        var store = provider.GetRequiredService<IIdempotencyStore>();
+
+        var handlerCalls = 0;
+        await transport.SubscribeAsync(TransportAddress.Queue("post-ack-throw"), async (_, ctx, ct) =>
+        {
+            var attempt = Interlocked.Increment(ref handlerCalls);
+            await ctx.AcknowledgeAsync(ct);
+            if (attempt == 1)
+                throw new InvalidOperationException("post-ack logging failure");
+        }, new ConsumerOptions { AutoAcknowledge = false }, TestContext.Current.CancellationToken);
+
+        var messageId = Guid.NewGuid().ToString();
+        var key = $"idempotency:{messageId}:consumer:Queue:post-ack-throw";
+        var envelope = new TransportEnvelope("OrderCreated", ReadOnlyMemory<byte>.Empty, messageId);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fake.DeliverAsync(envelope, TestContext.Current.CancellationToken));
+        Assert.False(await store.ExistsAsync(key, TestContext.Current.CancellationToken));
+
+        await fake.DeliverAsync(envelope, TestContext.Current.CancellationToken);
+        Assert.Equal(2, Volatile.Read(ref handlerCalls));
+        Assert.Equal(IdempotencyStatus.Success, (await store.GetAsync(key, TestContext.Current.CancellationToken))?.Status);
+    }
+
+    [Fact]
+    public async Task InboxTransportSubscription_WithIdempotency_PreservesCallerPropertiesWithoutMutatingInput()
+    {
+        var fake = new FakeConfirmedTransport();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IMessageTransport>(fake);
+        services.AddHeroMessaging()
+            .UseInMemoryStorage()
+            .WithInbox()
+            .WithIdempotency();
+
+        await using var provider = services.BuildServiceProvider();
+        var transport = provider.GetRequiredService<IMessageTransport>();
+        var inbox = provider.GetRequiredService<IInboxProcessor>();
+        var callerProperties = new Dictionary<string, object> { ["tenant"] = "acme" };
+        var consumerOptions = new ConsumerOptions { Properties = callerProperties };
+
+        await InboxTransportSubscription.SubscribeAsync<TestEvent>(
+            transport,
+            TransportAddress.Queue("prop-preserve"),
+            inbox,
+            new SystemTextJsonTestSerializer(),
+            consumerOptions: consumerOptions,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Single(callerProperties);
+        Assert.False(callerProperties.ContainsKey(IdempotentMessageTransportDecorator.BypassPropertyKey));
+        Assert.NotNull(fake.LastSubscribeOptions?.Properties);
+        Assert.Equal("acme", fake.LastSubscribeOptions.Properties["tenant"]);
+        Assert.Equal(true, fake.LastSubscribeOptions.Properties[IdempotentMessageTransportDecorator.BypassPropertyKey]);
+    }
+
+    [Fact]
+    public async Task TransportConsumer_MultipleTransportsBeforeWithIdempotency_WrapsAllInPlacePreservingOverrideOrder()
+    {
+        var first = new FakeConfirmedTransport("First");
+        var second = new FakeConfirmedTransport("Second");
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IMessageTransport>(first);
+        services.AddSingleton<IMessageTransport>(second);
+        services.AddHeroMessaging().WithIdempotency();
+
+        await using var provider = services.BuildServiceProvider();
+        var defaultTransport = provider.GetRequiredService<IMessageTransport>();
+        var allTransports = provider.GetServices<IMessageTransport>().ToArray();
+
+        Assert.Equal("Second", defaultTransport.Name);
+        Assert.Equal(2, allTransports.Length);
+        Assert.Equal(["First", "Second"], [.. allTransports.Select(t => t.Name)]);
+
+        int firstCalls = 0, secondCalls = 0;
+        await allTransports[0].SubscribeAsync(TransportAddress.Queue("q1"), (_, _, _) => { Interlocked.Increment(ref firstCalls); return Task.CompletedTask; },
+            new ConsumerOptions { AutoAcknowledge = true }, TestContext.Current.CancellationToken);
+        await allTransports[1].SubscribeAsync(TransportAddress.Queue("q2"), (_, _, _) => { Interlocked.Increment(ref secondCalls); return Task.CompletedTask; },
+            new ConsumerOptions { AutoAcknowledge = true }, TestContext.Current.CancellationToken);
+
+        var env1 = new TransportEnvelope("OrderCreated", ReadOnlyMemory<byte>.Empty, Guid.NewGuid().ToString());
+        var env2 = new TransportEnvelope("OrderCreated", ReadOnlyMemory<byte>.Empty, Guid.NewGuid().ToString());
+        await first.DeliverAsync(env1, TestContext.Current.CancellationToken);
+        await first.DeliverAsync(env1, TestContext.Current.CancellationToken);
+        await second.DeliverAsync(env2, TestContext.Current.CancellationToken);
+        await second.DeliverAsync(env2, TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, firstCalls);
+        Assert.Equal(1, secondCalls);
+    }
+
     // --- Test doubles & helpers ---
 
     public sealed record TestCommand : ICommand
@@ -915,6 +1060,20 @@ public sealed class InboxAndTransportIdempotencyTests
     private sealed class DelegateEventHandler(Func<TestEvent, Task> onHandle) : IEventHandler<TestEvent>
     {
         public Task HandleAsync(TestEvent @event, CancellationToken cancellationToken = default) => onHandle(@event);
+    }
+
+    private sealed class FirstFanOutEventHandler(Action onHandle) : IEventHandler<TestEvent>
+    {
+        public Task HandleAsync(TestEvent @event, CancellationToken cancellationToken = default)
+        {
+            onHandle();
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class SecondFanOutEventHandler(Func<Task> onHandle) : IEventHandler<TestEvent>
+    {
+        public Task HandleAsync(TestEvent @event, CancellationToken cancellationToken = default) => onHandle();
     }
 
     private sealed class FailFirstMarkProcessedInboxStorage(IInboxStorage inner, int failCount) : IInboxStorage
@@ -1020,7 +1179,7 @@ public sealed class InboxAndTransportIdempotencyTests
             => ValueTask.FromResult(0);
     }
 
-    private sealed class FakeConfirmedTransport : IConfirmedQueueTransport, IConfirmedPublishTransport
+    private sealed class FakeConfirmedTransport(string name = "FakeConfirmed") : IConfirmedQueueTransport, IConfirmedPublishTransport
     {
         private Func<TransportEnvelope, MessageContext, CancellationToken, Task>? _handler;
         private TransportAddress _source;
@@ -1030,8 +1189,9 @@ public sealed class InboxAndTransportIdempotencyTests
         public int SendConfirmedCalls => Volatile.Read(ref _sendConfirmedCalls);
         public int PublishConfirmedCalls => Volatile.Read(ref _publishConfirmedCalls);
         public Func<Task>? AcknowledgeHook { get; set; }
+        public ConsumerOptions? LastSubscribeOptions { get; private set; }
 
-        public string Name => "FakeConfirmed";
+        public string Name => name;
         public TransportState State => TransportState.Connected;
         public event EventHandler<TransportStateChangedEventArgs>? StateChanged { add { } remove { } }
         public event EventHandler<TransportErrorEventArgs>? Error { add { } remove { } }
@@ -1061,6 +1221,7 @@ public sealed class InboxAndTransportIdempotencyTests
         {
             _source = source;
             _handler = handler;
+            LastSubscribeOptions = options;
             return Task.FromResult<ITransportConsumer>(new FakeConsumer(source));
         }
 
