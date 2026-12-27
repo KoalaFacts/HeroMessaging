@@ -3,6 +3,7 @@
 	<PropertyGroup>
 		<Description>Core abstractions and interfaces for HeroMessaging. Provides contracts for messaging, saga orchestration, storage, serialization, and transport layers.</Description>
 		<PackageTags>messaging;abstractions;interfaces;contracts;saga;cqrs</PackageTags>
+		<IsAotCompatible Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
 	</PropertyGroup>
 
 	<ItemGroup>

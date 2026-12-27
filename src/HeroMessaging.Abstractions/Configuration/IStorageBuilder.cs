@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Storage;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -21,7 +24,11 @@ public interface IStorageBuilder
     /// <summary>
     /// Use custom message storage implementation
     /// </summary>
+#if NET6_0_OR_GREATER
+    IStorageBuilder UseMessageStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IMessageStorage;
+#else
     IStorageBuilder UseMessageStorage<T>() where T : class, IMessageStorage;
+#endif
 
     /// <summary>
     /// Use custom message storage instance
@@ -31,7 +38,11 @@ public interface IStorageBuilder
     /// <summary>
     /// Use custom outbox storage implementation
     /// </summary>
+#if NET6_0_OR_GREATER
+    IStorageBuilder UseOutboxStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IOutboxStorage;
+#else
     IStorageBuilder UseOutboxStorage<T>() where T : class, IOutboxStorage;
+#endif
 
     /// <summary>
     /// Use custom outbox storage instance
@@ -41,7 +52,11 @@ public interface IStorageBuilder
     /// <summary>
     /// Use custom inbox storage implementation
     /// </summary>
+#if NET6_0_OR_GREATER
+    IStorageBuilder UseInboxStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IInboxStorage;
+#else
     IStorageBuilder UseInboxStorage<T>() where T : class, IInboxStorage;
+#endif
 
     /// <summary>
     /// Use custom inbox storage instance
@@ -51,7 +66,11 @@ public interface IStorageBuilder
     /// <summary>
     /// Use custom queue storage implementation
     /// </summary>
+#if NET6_0_OR_GREATER
+    IStorageBuilder UseQueueStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IQueueStorage;
+#else
     IStorageBuilder UseQueueStorage<T>() where T : class, IQueueStorage;
+#endif
 
     /// <summary>
     /// Use custom queue storage instance

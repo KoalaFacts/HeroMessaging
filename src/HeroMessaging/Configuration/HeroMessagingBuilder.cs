@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Configuration;
@@ -118,7 +121,11 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
     /// Executes use storage.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public IHeroMessagingBuilder UseStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TStorage>() where TStorage : class, IMessageStorage
+#else
     public IHeroMessagingBuilder UseStorage<TStorage>() where TStorage : class, IMessageStorage
+#endif
     {
         Services.AddSingleton<IMessageStorage, TStorage>();
         return this;
@@ -163,7 +170,11 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
     /// Executes add plugin.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public IHeroMessagingBuilder AddPlugin<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TPlugin>() where TPlugin : class, IMessagingPlugin
+#else
     public IHeroMessagingBuilder AddPlugin<TPlugin>() where TPlugin : class, IMessagingPlugin
+#endif
     {
         Services.AddSingleton<IMessagingPlugin, TPlugin>();
         return this;
@@ -172,7 +183,11 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
     /// Executes add plugin.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public IHeroMessagingBuilder AddPlugin<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TPlugin>(Action<TPlugin> configure) where TPlugin : class, IMessagingPlugin
+#else
     public IHeroMessagingBuilder AddPlugin<TPlugin>(Action<TPlugin> configure) where TPlugin : class, IMessagingPlugin
+#endif
     {
         var plugin = Activator.CreateInstance<TPlugin>();
         configure(plugin);

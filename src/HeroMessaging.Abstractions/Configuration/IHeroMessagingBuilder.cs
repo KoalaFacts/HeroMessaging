@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 using HeroMessaging.Abstractions.Plugins;
 using HeroMessaging.Abstractions.Storage;
@@ -79,7 +82,11 @@ public interface IHeroMessagingBuilder
     /// Uses a custom storage implementation.
     /// </summary>
     /// <typeparam name="TStorage">The storage implementation type</typeparam>
+#if NET6_0_OR_GREATER
+    IHeroMessagingBuilder UseStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TStorage>() where TStorage : class, IMessageStorage;
+#else
     IHeroMessagingBuilder UseStorage<TStorage>() where TStorage : class, IMessageStorage;
+#endif
 
     /// <summary>
     /// Uses a specific storage instance.
@@ -109,7 +116,11 @@ public interface IHeroMessagingBuilder
     /// Adds a messaging plugin.
     /// </summary>
     /// <typeparam name="TPlugin">The plugin type</typeparam>
+#if NET6_0_OR_GREATER
+    IHeroMessagingBuilder AddPlugin<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TPlugin>() where TPlugin : class, IMessagingPlugin;
+#else
     IHeroMessagingBuilder AddPlugin<TPlugin>() where TPlugin : class, IMessagingPlugin;
+#endif
 
     /// <summary>
     /// Adds a specific plugin instance.
@@ -122,7 +133,11 @@ public interface IHeroMessagingBuilder
     /// </summary>
     /// <typeparam name="TPlugin">The plugin type</typeparam>
     /// <param name="configure">Configuration action for the plugin</param>
+#if NET6_0_OR_GREATER
+    IHeroMessagingBuilder AddPlugin<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TPlugin>(Action<TPlugin> configure) where TPlugin : class, IMessagingPlugin;
+#else
     IHeroMessagingBuilder AddPlugin<TPlugin>(Action<TPlugin> configure) where TPlugin : class, IMessagingPlugin;
+#endif
 
     /// <summary>
     /// Discovers and loads plugins from the default location.

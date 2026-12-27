@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Configuration;
@@ -175,7 +178,11 @@ public static class ExtensionsToIHeroMessagingBuilderForResilience
     /// <summary>
     /// Adds custom connection resilience policy
     /// </summary>
+#if NET6_0_OR_GREATER
+    public static IHeroMessagingBuilder WithConnectionResilience<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TPolicy>(
+#else
     public static IHeroMessagingBuilder WithConnectionResilience<TPolicy>(
+#endif
         this IHeroMessagingBuilder builder)
         where TPolicy : class, IConnectionResiliencePolicy
     {

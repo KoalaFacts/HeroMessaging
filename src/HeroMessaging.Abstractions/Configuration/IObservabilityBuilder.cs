@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using Microsoft.Extensions.DependencyInjection;
 
 namespace HeroMessaging.Abstractions.Configuration;
@@ -35,7 +38,11 @@ public interface IObservabilityBuilder
     /// <summary>
     /// Add custom observability provider
     /// </summary>
+#if NET6_0_OR_GREATER
+    IObservabilityBuilder AddCustomProvider<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] T>(Action<T>? configure = null) where T : class;
+#else
     IObservabilityBuilder AddCustomProvider<T>(Action<T>? configure = null) where T : class;
+#endif
 
     /// <summary>
     /// Enable performance counters

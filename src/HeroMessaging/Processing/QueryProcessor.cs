@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using HeroMessaging.Abstractions.Handlers;
@@ -57,41 +56,122 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
     /// Executes send async.
     /// </summary>
 
-    public async Task<TResponse> SendAsync<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default)
+    public Task<TResponse> SendAsync<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default)
     {
-        CompatibilityHelpers.ThrowIfNull(query, nameof(query));
+        if (query is null)
+        {
+            return Task.FromException<TResponse>(new ArgumentNullException(nameof(query)));
+        }
 
         if (!_isRunning)
         {
-            throw new ObjectDisposedException(nameof(QueryProcessor));
+            return Task.FromException<TResponse>(new ObjectDisposedException(nameof(QueryProcessor)));
         }
 
         object? handler = null;
-        MethodInfo? handleMethod = null;
+        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker = null;
         Func<object, CancellationToken, Task<TResponse>>? generated = null;
+        try
+        {
 #if NETCOREAPP3_0_OR_GREATER
-        if (RuntimeFeature.IsDynamicCodeSupported)
-        {
-            // Preserve the existing manual-registration path on JIT runtimes.
-            (handler, handleMethod) = ResolveDynamicHandler(query);
-        }
-        else
-        {
-            // Resolve before waiting to preserve handler lifetime and failure ordering.
-            generated = ResolveGeneratedHandler(query);
-        }
+            if (RuntimeFeature.IsDynamicCodeSupported)
+            {
+                // Preserve the existing manual-registration path on JIT runtimes with cached typed delegates.
+                (handler, dynamicInvoker) = ResolveDynamicHandler(query);
+            }
+            else
+            {
+                // Resolve before waiting to preserve handler lifetime and failure ordering.
+                generated = ResolveGeneratedHandler(query);
+            }
 #else
-        (handler, handleMethod) = ResolveDynamicHandler(query);
+            (handler, dynamicInvoker) = ResolveDynamicHandler(query);
 #endif
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<TResponse>(ex);
+        }
 
+        if (_idempotency is null && _processingLock.Wait(0))
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                _processingLock.Release();
+                return Task.FromCanceled<TResponse>(cancellationToken);
+            }
+
+            var startTime = _timeProvider.GetTimestamp();
+            Task<TResponse> execution;
+            try
+            {
+                execution = Invoke(query, handler, dynamicInvoker, generated, cancellationToken);
+            }
+            catch (OperationCanceledException ex)
+            {
+                _processingLock.Release();
+                return RethrowAsync<TResponse>(ex);
+            }
+            catch (Exception ex)
+            {
+                _metrics.RecordFailure();
+                _logger.LogError(ex, "Error processing query {QueryType}", query.GetType().Name);
+                _processingLock.Release();
+                return Task.FromException<TResponse>(ex);
+            }
+
+            if (execution.Status == TaskStatus.RanToCompletion)
+            {
+                var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+                _metrics.RecordSuccess((long)elapsedMs);
+                _processingLock.Release();
+                return execution;
+            }
+
+            return CompleteAfterLockAsync(query, execution, startTime);
+        }
+
+        return SendSlowAsync(query, handler, dynamicInvoker, generated, cancellationToken);
+    }
+
+    private async Task<TResponse> CompleteAfterLockAsync<TResponse>(IQuery<TResponse> query,
+        Task<TResponse> execution, long startTime)
+    {
+        try
+        {
+            var result = await execution.ConfigureAwait(false);
+            var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+            _metrics.RecordSuccess((long)elapsedMs);
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _metrics.RecordFailure();
+            _logger.LogError(ex, "Error processing query {QueryType}", query.GetType().Name);
+            throw;
+        }
+        finally
+        {
+            _processingLock.Release();
+        }
+    }
+
+    private async Task<TResponse> SendSlowAsync<TResponse>(IQuery<TResponse> query, object? handler,
+        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken)
+    {
         await _processingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             var startTime = _timeProvider.GetTimestamp();
             var result = _idempotency is null
-                ? await Invoke(query, handler, handleMethod, generated, cancellationToken).ConfigureAwait(false)
-                : await InvokeIdempotentAsync(query, handler, handleMethod, generated, cancellationToken).ConfigureAwait(false);
+                ? await Invoke(query, handler, dynamicInvoker, generated, cancellationToken).ConfigureAwait(false)
+                : await InvokeIdempotentAsync(query, handler, dynamicInvoker, generated, cancellationToken).ConfigureAwait(false);
             var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
 
             _metrics.RecordSuccess((long)elapsedMs);
@@ -112,34 +192,28 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
             _processingLock.Release();
         }
     }
-    private static Task<TResponse> Invoke<TResponse>(IQuery<TResponse> query, object? handler, MethodInfo? handleMethod,
-        Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken)
-    {
-        if (generated is not null)
-            return generated(query, cancellationToken);
 
-#if NETCOREAPP3_0_OR_GREATER
-        return (Task<TResponse>)handleMethod!.Invoke(handler, BindingFlags.DoNotWrapExceptions,
-            binder: null, parameters: [query, cancellationToken], culture: null)!;
-#else
-        try
-        {
-            return (Task<TResponse>)handleMethod!.Invoke(handler, [query, cancellationToken])!;
-        }
-        catch (TargetInvocationException ex) when (ex.InnerException is not null)
-        {
-            ExceptionDispatchInfo.Capture(ex.InnerException).Throw();
-            throw;
-        }
-#endif
+    private static async Task<TResponse> RethrowAsync<TResponse>(Exception exception)
+    {
+        await Task.CompletedTask.ConfigureAwait(false);
+        ExceptionDispatchInfo.Capture(exception).Throw();
+        throw new InvalidOperationException("Unreachable.");
     }
 
+    private static Task<TResponse> Invoke<TResponse>(IQuery<TResponse> query, object? handler,
+        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken) =>
+        generated is not null
+            ? generated(query, cancellationToken)
+            : dynamicInvoker!(handler!, query, cancellationToken);
+
     private async Task<TResponse> InvokeIdempotentAsync<TResponse>(IQuery<TResponse> query, object? handler,
-        MethodInfo? handleMethod, Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken)
+        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken)
     {
         // The query itself is the context's handler so the key names the query type on both dispatch paths.
         var context = new ProcessingContext(nameof(QueryProcessor)) { Handler = query }
-            .WithMetadata(QueryInvocationKey, new QueryInvocation<TResponse>(handler, handleMethod, generated));
+            .WithMetadata(QueryInvocationKey, new QueryInvocation<TResponse>(handler, dynamicInvoker, generated));
         var result = await _idempotency!.ProcessAsync(query, context, cancellationToken).ConfigureAwait(false);
         if (!result.Success)
         {
@@ -171,11 +245,12 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
         Task<object?> InvokeAsync(IMessage query, CancellationToken cancellationToken);
     }
 
-    private sealed class QueryInvocation<TResponse>(object? handler, MethodInfo? handleMethod,
+    private sealed class QueryInvocation<TResponse>(object? handler,
+        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
         Func<object, CancellationToken, Task<TResponse>>? generated) : IQueryInvocation
     {
         public async Task<object?> InvokeAsync(IMessage query, CancellationToken cancellationToken) =>
-            await Invoke((IQuery<TResponse>)query, handler, handleMethod, generated, cancellationToken).ConfigureAwait(false);
+            await Invoke((IQuery<TResponse>)query, handler, dynamicInvoker, generated, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -221,12 +296,12 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
     }
 #endif
 
-    private (object Handler, MethodInfo Method) ResolveDynamicHandler<TResponse>(IQuery<TResponse> query)
+    private (object Handler, Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>> Invoke) ResolveDynamicHandler<TResponse>(IQuery<TResponse> query)
     {
-        var handlerType = HandlerTypeCache.GetQueryHandlerType(query.GetType(), typeof(TResponse));
-        var handler = _serviceProvider.GetService(handlerType) ?? throw new InvalidOperationException($"No handler found for query type {query.GetType().Name}");
-        var handleMethod = HandlerTypeCache.GetHandleMethod(handlerType);
-        return (handler, handleMethod);
+        var invoker = QueryHandlerInvokerCache.Get<TResponse>(query.GetType());
+        var handler = _serviceProvider.GetService(invoker.HandlerType)
+            ?? throw new InvalidOperationException($"No handler found for query type {query.GetType().Name}");
+        return (handler, invoker.Invoke);
     }
 
     /// <summary>

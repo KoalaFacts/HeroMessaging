@@ -177,7 +177,9 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         cancellationToken.ThrowIfCancellationRequested();
         var messageId = @event.MessageId;
         var handlerType = HandlerTypeCache.GetEventHandlerType(@event.GetType());
-        List<Task<EventHandlerReceipt>> deliveries = [];
+        Task<EventHandlerReceipt>? firstDelivery = null;
+        List<Task<EventHandlerReceipt>>? deliveries = null;
+        var handlerCount = 0;
 
         foreach (var handler in _serviceProvider.GetServices(handlerType))
         {
@@ -186,13 +188,32 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             var envelope = RentEnvelope();
             envelope.Initialize(@event, handler, handlerType, handlerToken);
             envelope.Completion = completion;
-            deliveries.Add(PublishTrackedHandlerAsync(envelope, handler.GetType(), completion));
+            var delivery = PublishTrackedHandlerAsync(envelope, handler.GetType(), completion);
+            if (handlerCount == 0)
+            {
+                firstDelivery = delivery;
+            }
+            else
+            {
+                deliveries ??= [firstDelivery!];
+                deliveries.Add(delivery);
+            }
+
+            handlerCount++;
         }
 
-        if (deliveries.Count > 0)
+        if (handlerCount == 0)
         {
-            Interlocked.Increment(ref _publishedCount);
-            Interlocked.Exchange(ref _registeredHandlers, deliveries.Count);
+            return new EventPublishReceipt(messageId, []);
+        }
+
+        Interlocked.Increment(ref _publishedCount);
+        Interlocked.Exchange(ref _registeredHandlers, handlerCount);
+
+        if (deliveries is null)
+        {
+            var outcome = await firstDelivery!.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return new EventPublishReceipt(messageId, [outcome]);
         }
 
         var outcomes = await Task.WhenAll(deliveries).WaitAsync(cancellationToken).ConfigureAwait(false);

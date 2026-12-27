@@ -3,6 +3,7 @@
   <PropertyGroup>
     <Description>High-performance MessagePack binary serialization plugin for HeroMessaging. Provides fast, compact message serialization with cross-platform support.</Description>
     <PackageTags>messaging;serialization;messagepack;binary;performance</PackageTags>
+    <IsAotCompatible Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
   </PropertyGroup>
 
   <ItemGroup>
