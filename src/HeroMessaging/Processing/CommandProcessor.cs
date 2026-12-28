@@ -93,18 +93,26 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
         try
         {
 #if NETCOREAPP3_0_OR_GREATER
-            if (_useGeneratedDispatch)
+            if (RuntimeFeature.IsDynamicCodeSupported)
             {
-                // Resolve before waiting to preserve handler lifetime and failure ordering.
-                (handler, handlerType, generatedInvoker) = ResolveGeneratedCommandHandler(command);
+                if (_useGeneratedDispatch)
+                {
+                    // Resolve before waiting to preserve handler lifetime and failure ordering.
+                    (handler, handlerType, generatedInvoker) = ResolveGeneratedCommandHandler(command);
+                }
+                else
+                {
+                    var invoker = CommandHandlerInvokerCache.Get(command.GetType());
+                    handler = _serviceProvider.GetService(invoker.HandlerType)
+                        ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+                    handlerType = invoker.HandlerType;
+                    dynamicInvoker = invoker.Invoke;
+                }
             }
             else
             {
-                var invoker = CommandHandlerInvokerCache.Get(command.GetType());
-                handler = _serviceProvider.GetService(invoker.HandlerType)
-                    ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
-                handlerType = invoker.HandlerType;
-                dynamicInvoker = invoker.Invoke;
+                // NativeAOT trims the RuntimeFeature.IsDynamicCodeSupported branch above so CommandHandlerInvokerCache stays unreachable.
+                (handler, handlerType, generatedInvoker) = ResolveGeneratedCommandHandler(command);
             }
 #else
             var invoker = CommandHandlerInvokerCache.Get(command.GetType());
@@ -247,18 +255,26 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
         try
         {
 #if NETCOREAPP3_0_OR_GREATER
-            if (_useGeneratedDispatch)
+            if (RuntimeFeature.IsDynamicCodeSupported)
             {
-                // Resolve before waiting to preserve handler lifetime and failure ordering.
-                (handler, handlerType, generatedInvoker) = ResolveGeneratedResponseCommandHandler<TResponse>(command);
+                if (_useGeneratedDispatch)
+                {
+                    // Resolve before waiting to preserve handler lifetime and failure ordering.
+                    (handler, handlerType, generatedInvoker) = ResolveGeneratedResponseCommandHandler<TResponse>(command);
+                }
+                else
+                {
+                    var invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
+                    handler = _serviceProvider.GetService(invoker.HandlerType)
+                        ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+                    handlerType = invoker.HandlerType;
+                    dynamicInvoker = invoker.Invoke;
+                }
             }
             else
             {
-                var invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
-                handler = _serviceProvider.GetService(invoker.HandlerType)
-                    ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
-                handlerType = invoker.HandlerType;
-                dynamicInvoker = invoker.Invoke;
+                // NativeAOT trims the RuntimeFeature.IsDynamicCodeSupported branch above so CommandHandlerInvokerCache stays unreachable.
+                (handler, handlerType, generatedInvoker) = ResolveGeneratedResponseCommandHandler<TResponse>(command);
             }
 #else
             var invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
