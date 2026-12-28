@@ -25,6 +25,7 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
     private readonly string _tableName;
     private readonly TimeProvider _timeProvider;
     private readonly IJsonSerializer _jsonSerializer;
+    private readonly IMessageTypeResolver _typeResolver;
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private bool _initialized;
     /// <summary>
@@ -38,10 +39,23 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
         IDbConnectionProvider<NpgsqlConnection, NpgsqlTransaction>? connectionProvider = null,
         IDbSchemaInitializer? schemaInitializer = null,
         IJsonOptionsProvider? jsonOptionsProvider = null)
+        : this(options, timeProvider, jsonSerializer, connectionProvider, schemaInitializer, jsonOptionsProvider, typeResolver: null)
+    {
+    }
+
+    internal PostgreSqlOutboxStorage(
+        PostgreSqlStorageOptions options,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IDbConnectionProvider<NpgsqlConnection, NpgsqlTransaction>? connectionProvider,
+        IDbSchemaInitializer? schemaInitializer,
+        IJsonOptionsProvider? jsonOptionsProvider,
+        IMessageTypeResolver? typeResolver)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = options.MessageTypeResolver ?? typeResolver ?? DefaultMessageTypeResolver.Instance;
         _tableName = _options.GetFullTableName(_options.OutboxTableName);
 
         // Use provided dependencies or create defaults
@@ -63,6 +77,7 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
         _connectionProvider = new PostgreSqlConnectionProvider(connection, transaction);
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = DefaultMessageTypeResolver.Instance;
         _jsonOptionsProvider = jsonOptionsProvider ?? new DefaultJsonOptionsProvider();
 
         // Use default options when using shared connection
@@ -322,7 +337,7 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
     private OutboxEntry ReadEntry(NpgsqlDataReader reader)
     {
         var messageTypeName = reader.GetString(1);
-        var messageType = Type.GetType(messageTypeName)
+        var messageType = _typeResolver.Resolve(messageTypeName)
             ?? throw new InvalidOperationException($"Unable to resolve outbox message type: {messageTypeName}");
         var message = _jsonSerializer.DeserializeFromString(reader.GetString(2), messageType, _jsonOptionsProvider.GetOptions()) as IMessage
             ?? throw new InvalidOperationException($"Unable to deserialize outbox message type: {messageTypeName}");

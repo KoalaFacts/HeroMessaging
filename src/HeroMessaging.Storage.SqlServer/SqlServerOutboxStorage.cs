@@ -20,6 +20,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
     private readonly SqlTransaction? _sharedTransaction;
     private readonly TimeProvider _timeProvider;
     private readonly IJsonSerializer _jsonSerializer;
+    private readonly IMessageTypeResolver _typeResolver;
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private bool _initialized;
     /// <summary>
@@ -30,11 +31,21 @@ public class SqlServerOutboxStorage : IOutboxStorage
         SqlServerStorageOptions options,
         TimeProvider timeProvider,
         IJsonSerializer jsonSerializer)
+        : this(options, timeProvider, jsonSerializer, typeResolver: null)
+    {
+    }
+
+    internal SqlServerOutboxStorage(
+        SqlServerStorageOptions options,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver? typeResolver)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _tableName = _options.GetFullTableName(_options.OutboxTableName);
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = options.MessageTypeResolver ?? typeResolver ?? DefaultMessageTypeResolver.Instance;
         _jsonOptions = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true,
@@ -59,6 +70,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
         _tableName = _options.GetFullTableName(_options.OutboxTableName);
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = DefaultMessageTypeResolver.Instance;
         _jsonOptions = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true,
@@ -81,6 +93,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
         _tableName = _options.GetFullTableName(_options.OutboxTableName);
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = DefaultMessageTypeResolver.Instance;
         _jsonOptions = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true,
@@ -315,7 +328,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
                 var messageType = reader.GetString(2);
 
                 // Deserialize message dynamically
-                var type = Type.GetType(messageType);
+                var type = _typeResolver.Resolve(messageType);
                 IMessage? message = null;
                 if (type != null)
                 {
@@ -485,7 +498,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
             var messagePayload = reader.GetString(1);
             var messageType = reader.GetString(2);
 
-            var type = Type.GetType(messageType);
+            var type = _typeResolver.Resolve(messageType);
             IMessage? message = null;
             if (type != null)
             {
@@ -517,7 +530,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
         var messagePayload = reader.GetString(reader.GetOrdinal("MessagePayload"));
         var messageType = reader.GetString(reader.GetOrdinal("MessageType"));
 
-        var type = Type.GetType(messageType);
+        var type = _typeResolver.Resolve(messageType);
         IMessage? message = null;
         if (type != null)
         {
