@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.IO.Compression;
 using HeroMessaging.Abstractions.Serialization;
+using HeroMessaging.Internal;
 using MessagePack;
 using MessagePack.Resolvers;
 
