@@ -13,7 +13,14 @@ public sealed class EventHandlerReceipt
     /// <param name="result">Final pipeline result, or a failure explaining admission or bus termination.</param>
     public EventHandlerReceipt(Type handlerType, EventHandlerStatus status, ProcessingResult? result = null)
     {
+#if NET6_0_OR_GREATER
         ArgumentNullException.ThrowIfNull(handlerType);
+#else
+        if (handlerType is null)
+        {
+            throw new ArgumentNullException(nameof(handlerType));
+        }
+#endif
         HandlerType = handlerType;
         Status = status;
         Result = result;

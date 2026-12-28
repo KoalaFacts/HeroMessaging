@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions.Sagas;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -49,7 +50,7 @@ public class SagaTimeoutHandler<TSaga> : BackgroundService
             try
             {
                 await CheckForTimedOutSagas(stoppingToken);
-                await Task.Delay(_options.CheckInterval, _timeProvider, stoppingToken);
+                await CompatibilityHelpers.DelayAsync(_options.CheckInterval, _timeProvider, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

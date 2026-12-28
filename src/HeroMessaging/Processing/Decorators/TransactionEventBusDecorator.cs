@@ -34,8 +34,8 @@ public class TransactionEventBusDecorator : IEventBus, IHandlerCancellableEventP
         IsolationLevel defaultIsolationLevel = IsolationLevel.ReadCommitted)
     {
         _inner = inner ?? throw new ArgumentNullException(nameof(inner));
-        ArgumentNullException.ThrowIfNull(unitOfWorkFactory);
-        if (!Enum.IsDefined(defaultIsolationLevel))
+        CompatibilityHelpers.ThrowIfNull(unitOfWorkFactory);
+        if (!CompatibilityHelpers.IsEnumDefined(defaultIsolationLevel))
         {
             throw new ArgumentOutOfRangeException(nameof(defaultIsolationLevel), defaultIsolationLevel, "Invalid isolation level.");
         }

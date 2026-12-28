@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Serialization;
 using Microsoft.Extensions.DependencyInjection;
@@ -74,7 +77,11 @@ public class SerializationBuilder : ISerializationBuilder
     /// Executes use custom.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public ISerializationBuilder UseCustom<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IMessageSerializer
+#else
     public ISerializationBuilder UseCustom<T>() where T : class, IMessageSerializer
+#endif
     {
         _services.AddSingleton<IMessageSerializer, T>();
         return this;
@@ -92,7 +99,11 @@ public class SerializationBuilder : ISerializationBuilder
     /// Executes add type serializer.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public ISerializationBuilder AddTypeSerializer<TMessage, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TSerializer>()
+#else
     public ISerializationBuilder AddTypeSerializer<TMessage, TSerializer>()
+#endif
         where TSerializer : class, IMessageSerializer
     {
         // Register a serializer for a specific message type
@@ -110,7 +121,11 @@ public class SerializationBuilder : ISerializationBuilder
     /// Executes set default.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public ISerializationBuilder SetDefault<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IMessageSerializer
+#else
     public ISerializationBuilder SetDefault<T>() where T : class, IMessageSerializer
+#endif
     {
         _services.AddSingleton<IMessageSerializer, T>();
         return this;

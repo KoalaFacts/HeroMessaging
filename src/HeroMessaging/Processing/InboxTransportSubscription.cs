@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Processing;
@@ -26,9 +27,9 @@ public static class InboxTransportSubscription
         CancellationToken cancellationToken = default)
         where TMessage : class, IMessage
     {
-        ArgumentNullException.ThrowIfNull(transport);
-        ArgumentNullException.ThrowIfNull(inbox);
-        ArgumentNullException.ThrowIfNull(serializer);
+        CompatibilityHelpers.ThrowIfNull(transport);
+        CompatibilityHelpers.ThrowIfNull(inbox);
+        CompatibilityHelpers.ThrowIfNull(serializer);
 
         inboxOptions ??= new InboxOptions();
         if (!inboxOptions.RequireIdempotency)

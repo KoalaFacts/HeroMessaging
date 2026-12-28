@@ -168,7 +168,16 @@ public sealed class BatchEventProcessor<T> : IEventProcessor, IAsyncDisposable w
         {
             try
             {
+#if NET6_0_OR_GREATER
                 await _processingTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+#else
+                var completed = await Task.WhenAny(_processingTask, Task.Delay(TimeSpan.FromSeconds(5))).ConfigureAwait(false);
+                if (completed != _processingTask)
+                {
+                    throw new TimeoutException();
+                }
+                await _processingTask.ConfigureAwait(false);
+#endif
             }
             catch (TimeoutException)
             {

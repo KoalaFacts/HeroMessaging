@@ -10,7 +10,9 @@ internal sealed class ProcessorMetricsCollector
 {
     private readonly TimeProvider _timeProvider;
     private readonly int _metricsHistorySize;
-    private readonly List<long> _durations;
+    private readonly long[] _durations;
+    private int _durationIndex;
+    private int _durationCount;
     private long _processedCount;
     private long _failedCount;
 
@@ -28,8 +30,13 @@ internal sealed class ProcessorMetricsCollector
     public ProcessorMetricsCollector(TimeProvider timeProvider, int metricsHistorySize = ProcessingConstants.DefaultMetricsHistorySize)
     {
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        if (metricsHistorySize < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(metricsHistorySize));
+        }
+
         _metricsHistorySize = metricsHistorySize;
-        _durations = new List<long>(metricsHistorySize);
+        _durations = metricsHistorySize > 0 ? new long[metricsHistorySize] : [];
     }
 
     /// <summary>
@@ -41,10 +48,14 @@ internal sealed class ProcessorMetricsCollector
         lock (_lock)
         {
             _processedCount++;
-            _durations.Add(elapsedMilliseconds);
-            if (_durations.Count > _metricsHistorySize)
+            if (_metricsHistorySize > 0)
             {
-                _durations.RemoveAt(0);
+                _durations[_durationIndex] = elapsedMilliseconds;
+                _durationIndex = (_durationIndex + 1) % _metricsHistorySize;
+                if (_durationCount < _metricsHistorySize)
+                {
+                    _durationCount++;
+                }
             }
         }
     }
@@ -104,6 +115,22 @@ internal sealed class ProcessorMetricsCollector
         }
     }
 
+    private double CalculateAverageDuration()
+    {
+        if (_durationCount == 0)
+        {
+            return 0;
+        }
+
+        long sum = 0;
+        for (var i = 0; i < _durationCount; i++)
+        {
+            sum += _durations[i];
+        }
+
+        return (double)sum / _durationCount;
+    }
+
     /// <summary>
     /// Gets the current metrics snapshot.
     /// </summary>
@@ -116,8 +143,8 @@ internal sealed class ProcessorMetricsCollector
             {
                 ProcessedCount = _processedCount,
                 FailedCount = _failedCount,
-                AverageDuration = _durations.Count > 0
-                    ? TimeSpan.FromMilliseconds(_durations.Average())
+                AverageDuration = _durationCount > 0
+                    ? TimeSpan.FromMilliseconds(CalculateAverageDuration())
                     : TimeSpan.Zero
             };
         }
@@ -135,8 +162,8 @@ internal sealed class ProcessorMetricsCollector
             {
                 ProcessedCount = _processedCount,
                 FailedCount = _failedCount,
-                AverageDuration = _durations.Count > 0
-                    ? TimeSpan.FromMilliseconds(_durations.Average())
+                AverageDuration = _durationCount > 0
+                    ? TimeSpan.FromMilliseconds(CalculateAverageDuration())
                     : TimeSpan.Zero,
                 CacheHitRate = 0 // TODO: Add cache tracking if needed
             };

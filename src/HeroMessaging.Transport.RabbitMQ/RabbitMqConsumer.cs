@@ -43,10 +43,10 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
     private long _messagesDeadLettered;
     private readonly ConsumerRetryAttempts _retryAttempts = new();
     private int _inFlightDeliveries;
-    private TaskCompletionSource? _deliveriesDrained;
-    private TaskCompletionSource? _consumerUnregistered;
-    private TaskCompletionSource? _startCompleted;
-    private TaskCompletionSource _stopRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource<bool>? _deliveriesDrained;
+    private TaskCompletionSource<bool>? _consumerUnregistered;
+    private TaskCompletionSource<bool>? _startCompleted;
+    private TaskCompletionSource<bool> _stopRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _stopTask;
     private Task? _disposeTask;
     private readonly AsyncLocal<DeliveryScope?> _currentDelivery = new();
@@ -110,9 +110,9 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
 
             _logger.LogInformation("Starting consumer {ConsumerId} for {Source}", ConsumerId, Source.Name);
             _stopTask = null;
-            _consumerUnregistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _startCompleted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _stopRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _consumerUnregistered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _startCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _stopRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             IsActive = true;
         }
 
@@ -126,7 +126,7 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
 
             var configuredPrefetch = _options.PrefetchCount == 0 ? ushort.MaxValue : _options.PrefetchCount;
             var prefetchCount = (ushort)Math.Min(configuredPrefetch,
-                Math.Clamp(_options.ConcurrentMessageLimit, 1, ushort.MaxValue));
+                RabbitMqCompat.Clamp(_options.ConcurrentMessageLimit, 1, ushort.MaxValue));
             await _channel.BasicQosAsync(
                 prefetchSize: 0,
                 prefetchCount: prefetchCount,
@@ -151,7 +151,7 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
         }
         finally
         {
-            _startCompleted.TrySetResult();
+            _startCompleted.TrySetResult(true);
         }
     }
 
@@ -162,7 +162,7 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
         // The current callback cannot drain until its own StopAsync call returns.
         if (IsInCurrentDelivery)
             return Task.CompletedTask;
-        return stopTask.WaitAsync(cancellationToken);
+        return RabbitMqCompat.WaitAsync(stopTask, cancellationToken);
     }
 
     internal bool IsInCurrentDelivery => _currentDelivery.Value is { } delivery && Volatile.Read(ref delivery.Active);
@@ -193,9 +193,9 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
 
         try
         {
-            if (!string.IsNullOrEmpty(_consumerTag) && _channel.IsOpen)
+            if (_consumerTag is { Length: > 0 } consumerTag && _channel.IsOpen)
             {
-                await _channel.BasicCancelAsync(_consumerTag).ConfigureAwait(false);
+                await _channel.BasicCancelAsync(consumerTag).ConfigureAwait(false);
                 Task? unregistered;
                 lock (_stateLock)
                     unregistered = _consumerUnregistered?.Task;
@@ -205,7 +205,7 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
         }
         finally
         {
-            _stopRequested.TrySetResult();
+            _stopRequested.TrySetResult(true);
         }
 
         Task? deliveriesDrained;
@@ -252,7 +252,7 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
 
         // Defer closing the channel until this callback has settled its delivery.
         return IsInCurrentDelivery
-            ? ValueTask.CompletedTask
+            ? RabbitMqCompat.CompletedValueTask
             : new ValueTask(disposeTask);
     }
 
@@ -306,14 +306,14 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
     {
         var previousDelivery = _currentDelivery.Value;
         var delivery = new DeliveryScope();
-        var deferStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deferStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         Task stopRequested;
         _currentDelivery.Value = delivery;
         lock (_stateLock)
         {
             stopRequested = _stopRequested.Task;
             if (_inFlightDeliveries++ == 0)
-                _deliveriesDrained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _deliveriesDrained = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
         var detached = false;
@@ -359,13 +359,13 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
         {
             if (--_inFlightDeliveries == 0)
             {
-                _deliveriesDrained!.SetResult();
+                _deliveriesDrained!.SetResult(true);
                 _deliveriesDrained = null;
             }
         }
     }
 
-    private async Task ProcessMessageAsync(BasicDeliverEventArgs ea, Task stopRequested, TaskCompletionSource deferStarted)
+    private async Task ProcessMessageAsync(BasicDeliverEventArgs ea, Task stopRequested, TaskCompletionSource<bool> deferStarted)
     {
         var messageId = ea.BasicProperties.MessageId ?? string.Empty;
         var dispositionStarted = 0;
@@ -390,7 +390,7 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
 
                 if (delay is { } deferDelay && deferDelay > TimeSpan.Zero)
                 {
-                    deferStarted.TrySetResult();
+                    deferStarted.TrySetResult(true);
                     await WaitForDeferDelayAsync(deferDelay, stopRequested, cancellationToken).ConfigureAwait(false);
                 }
 
@@ -640,10 +640,10 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
         {
             var segment = remaining > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : remaining;
             using var timerCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var timer = Task.Delay(segment, _timeProvider, timerCancellation.Token);
+            var timer = RabbitMqCompat.DelayAsync(segment, _timeProvider, timerCancellation.Token);
             if (await Task.WhenAny(timer, stopRequested).ConfigureAwait(false) == stopRequested)
             {
-                await timerCancellation.CancelAsync().ConfigureAwait(false);
+                await RabbitMqCompat.CancelAsync(timerCancellation).ConfigureAwait(false);
                 return;
             }
 
@@ -668,8 +668,8 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
         lock (_stateLock)
         {
             IsActive = false;
-            _consumerUnregistered?.TrySetResult();
-            _stopRequested.TrySetResult();
+            _consumerUnregistered?.TrySetResult(true);
+            _stopRequested.TrySetResult(true);
         }
         return Task.CompletedTask;
     }
@@ -679,8 +679,8 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
         lock (_stateLock)
         {
             IsActive = false;
-            _consumerUnregistered?.TrySetResult();
-            _stopRequested.TrySetResult();
+            _consumerUnregistered?.TrySetResult(true);
+            _stopRequested.TrySetResult(true);
         }
         return Task.CompletedTask;
     }
@@ -690,11 +690,11 @@ internal sealed class RabbitMqConsumer : ITransportConsumer
         lock (_stateLock)
         {
             if (_consumerUnregistered?.Task.IsCompleted == true)
-                _consumerUnregistered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _consumerUnregistered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (_stopTask is null)
             {
                 if (_stopRequested.Task.IsCompleted)
-                    _stopRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _stopRequested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 IsActive = true;
             }
         }

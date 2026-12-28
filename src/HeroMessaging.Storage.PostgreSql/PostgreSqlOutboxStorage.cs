@@ -166,7 +166,7 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
         var connection = await _connectionProvider.GetConnectionAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await using var command = new NpgsqlCommand(sql, connection, _connectionProvider.GetTransaction());
+            using var command = new NpgsqlCommand(sql, connection, _connectionProvider.GetTransaction());
             command.Parameters.AddWithValue("table", _tableName);
             command.Parameters.AddWithValue("indexes", indexes);
             var found = Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
@@ -340,7 +340,7 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
                 MaxRetries = reader.GetInt32(6),
                 RetryDelay = reader.IsDBNull(11) ? null : TimeSpan.FromMilliseconds(reader.GetInt64(11))
             },
-            Status = Enum.Parse<OutboxStatus>(reader.GetString(4)),
+            Status = PostgreSqlCompat.ParseEnum<OutboxStatus>(reader.GetString(4)),
             RetryCount = reader.GetInt32(5),
             CreatedAt = reader.GetFieldValue<DateTimeOffset>(7),
             ProcessedAt = reader.IsDBNull(8) ? null : reader.GetFieldValue<DateTimeOffset>(8),
@@ -366,7 +366,7 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
     /// <inheritdoc />
     public async Task<IReadOnlyList<OutboxLease>> ClaimExternalAsync(int limit, TimeSpan leaseDuration, CancellationToken cancellationToken = default)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        PostgreSqlCompat.ThrowIfNegativeOrZero(limit, nameof(limit));
         if (leaseDuration <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(leaseDuration));
 
@@ -397,7 +397,7 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
                       entry.destination_type, entry.routing_key
             """;
 
-        await using var command = new NpgsqlCommand(sql, connection);
+        using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.AddWithValue("limit", limit);
         command.Parameters.AddWithValue("token", token);
         command.Parameters.Add(new NpgsqlParameter("lease_duration", NpgsqlDbType.Interval) { Value = leaseDuration });
@@ -426,7 +426,7 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
             WHERE id = @id AND lease_token = @token AND lease_expires_at > CURRENT_TIMESTAMP
               AND status = 'Processing' AND destination IS NOT NULL
             """;
-        await using var command = new NpgsqlCommand(sql, connection);
+        using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.AddWithValue("id", entryId);
         command.Parameters.AddWithValue("token", token);
         command.Parameters.Add(new NpgsqlParameter("lease_duration", NpgsqlDbType.Interval) { Value = leaseDuration });
@@ -463,7 +463,7 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
             WHERE id = @id AND lease_token = @token AND lease_expires_at > CURRENT_TIMESTAMP
               AND status = 'Processing' AND destination IS NOT NULL
             """;
-        await using var command = new NpgsqlCommand(sql, connection);
+        using var command = new NpgsqlCommand(sql, connection);
         command.Parameters.AddWithValue("id", entryId);
         command.Parameters.AddWithValue("token", token);
         command.Parameters.AddWithValue("status", status.ToString());

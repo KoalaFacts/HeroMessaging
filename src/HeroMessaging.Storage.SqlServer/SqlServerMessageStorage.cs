@@ -55,7 +55,7 @@ public class SqlServerMessageStorage : IMessageStorage
         TimeProvider timeProvider,
         IJsonSerializer jsonSerializer)
     {
-        ArgumentNullException.ThrowIfNull(connection);
+        SqlServerCompat.ThrowIfNull(connection);
         if (transaction?.Connection != null && !ReferenceEquals(transaction.Connection, connection))
         {
             throw new ArgumentException("Transaction must belong to the supplied connection.", nameof(transaction));
@@ -81,7 +81,7 @@ public class SqlServerMessageStorage : IMessageStorage
     /// </summary>
     private static void ValidateSqlIdentifier(string? identifier, string paramName)
     {
-        if (string.IsNullOrEmpty(identifier))
+        if (identifier is null || identifier.Length == 0)
             return;
 
         // SQL Server identifiers must:
@@ -478,7 +478,7 @@ public class SqlServerMessageStorage : IMessageStorage
         {
             if (transaction == null && connection != null)
             {
-                await connection.DisposeAsync();
+                await SqlServerCompat.DisposeAsync(connection);
             }
         }
     }
@@ -534,7 +534,7 @@ public class SqlServerMessageStorage : IMessageStorage
         {
             if (transaction == null && connection != null)
             {
-                await connection.DisposeAsync();
+                await SqlServerCompat.DisposeAsync(connection);
             }
         }
     }
@@ -681,7 +681,7 @@ public sealed class SqlServerStorageTransaction : IStorageTransaction
         if (_disposed)
             throw new ObjectDisposedException(nameof(SqlServerStorageTransaction));
 
-        await Transaction.CommitAsync(cancellationToken);
+        await SqlServerCompat.CommitAsync(Transaction, cancellationToken);
     }
     /// <summary>
     /// Executes rollback async.
@@ -692,7 +692,7 @@ public sealed class SqlServerStorageTransaction : IStorageTransaction
         if (_disposed)
             throw new ObjectDisposedException(nameof(SqlServerStorageTransaction));
 
-        await Transaction.RollbackAsync(cancellationToken);
+        await SqlServerCompat.RollbackAsync(Transaction, cancellationToken);
     }
     /// <summary>
     /// Executes dispose.

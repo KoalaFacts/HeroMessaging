@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions.ErrorHandling;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Processing;
@@ -84,7 +85,7 @@ public class ErrorHandlingDecorator(
                         if (errorResult.RetryDelay.HasValue)
                         {
                             _logger.LogDebug("Waiting {Delay}ms before retry", errorResult.RetryDelay.Value.TotalMilliseconds);
-                            await Task.Delay(errorResult.RetryDelay.Value, _timeProvider, cancellationToken).ConfigureAwait(false);
+                            await CompatibilityHelpers.DelayAsync(errorResult.RetryDelay.Value, _timeProvider, cancellationToken).ConfigureAwait(false);
                         }
                         continue;
 

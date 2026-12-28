@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using System.Collections.Concurrent;
 using HeroMessaging.Abstractions.Observability;
 using HeroMessaging.Abstractions.Transport;
@@ -13,7 +14,7 @@ public class InMemoryTransport(
     TimeProvider timeProvider,
     ITransportInstrumentation? instrumentation = null) : IMessageTransport
 {
-    private static readonly Random SharedRandom = Random.Shared;
+    private static readonly Random SharedRandom = CompatibilityHelpers.SharedRandom();
 
     // Helper to get Random instance
     private static Random GetRandom() => SharedRandom;
@@ -56,7 +57,7 @@ public class InMemoryTransport(
             if (_options.SimulateNetworkDelay)
             {
                 ChangeState(TransportState.Connecting, "Connecting to in-memory transport");
-                await Task.Delay(_options.SimulatedDelayMin, _timeProvider, cancellationToken);
+                await CompatibilityHelpers.DelayAsync(_options.SimulatedDelayMin, _timeProvider, cancellationToken);
                 ChangeState(TransportState.Connected, "Connected to in-memory transport");
             }
             else
@@ -123,7 +124,7 @@ public class InMemoryTransport(
                 var delay = GetRandom().Next(
                     (int)_options.SimulatedDelayMin.TotalMilliseconds,
                     (int)_options.SimulatedDelayMax.TotalMilliseconds);
-                await Task.Delay(TimeSpan.FromMilliseconds(delay), _timeProvider, cancellationToken);
+                await CompatibilityHelpers.DelayAsync(TimeSpan.FromMilliseconds(delay), _timeProvider, cancellationToken);
             }
 
             var queue = _queues.GetOrAdd(destination.Name, name => new InMemoryQueue(name, _options.MaxQueueLength, _options.DropWhenFull));
@@ -170,7 +171,7 @@ public class InMemoryTransport(
                 var delay = GetRandom().Next(
                     (int)_options.SimulatedDelayMin.TotalMilliseconds,
                     (int)_options.SimulatedDelayMax.TotalMilliseconds);
-                await Task.Delay(TimeSpan.FromMilliseconds(delay), _timeProvider, cancellationToken);
+                await CompatibilityHelpers.DelayAsync(TimeSpan.FromMilliseconds(delay), _timeProvider, cancellationToken);
             }
 
             var inMemoryTopic = _topics.GetOrAdd(topic.Name, name => new InMemoryTopic(name));

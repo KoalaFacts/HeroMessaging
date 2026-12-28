@@ -66,10 +66,10 @@ internal static class FaultHeaders
         if (headers is null)
             return copy;
 
-        foreach (var (key, value) in headers)
+        foreach (var entry in headers)
         {
-            if (!key.StartsWith(Prefix, StringComparison.Ordinal))
-                copy[key] = value;
+            if (!entry.Key.StartsWith(Prefix, StringComparison.Ordinal))
+                copy[entry.Key] = entry.Value;
         }
 
         return copy;

@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Storage;
@@ -49,7 +52,11 @@ public class StorageBuilder : IStorageBuilder
     /// Executes use message storage.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public IStorageBuilder UseMessageStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IMessageStorage
+#else
     public IStorageBuilder UseMessageStorage<T>() where T : class, IMessageStorage
+#endif
     {
         _services.AddSingleton<IMessageStorage, T>();
         return this;
@@ -67,7 +74,11 @@ public class StorageBuilder : IStorageBuilder
     /// Executes use outbox storage.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public IStorageBuilder UseOutboxStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IOutboxStorage
+#else
     public IStorageBuilder UseOutboxStorage<T>() where T : class, IOutboxStorage
+#endif
     {
         _services.AddSingleton<IOutboxStorage, T>();
         return this;
@@ -85,7 +96,11 @@ public class StorageBuilder : IStorageBuilder
     /// Executes use inbox storage.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public IStorageBuilder UseInboxStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IInboxStorage
+#else
     public IStorageBuilder UseInboxStorage<T>() where T : class, IInboxStorage
+#endif
     {
         _services.AddSingleton<IInboxStorage, T>();
         return this;
@@ -103,7 +118,11 @@ public class StorageBuilder : IStorageBuilder
     /// Executes use queue storage.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public IStorageBuilder UseQueueStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IQueueStorage
+#else
     public IStorageBuilder UseQueueStorage<T>() where T : class, IQueueStorage
+#endif
     {
         _services.AddSingleton<IQueueStorage, T>();
         return this;

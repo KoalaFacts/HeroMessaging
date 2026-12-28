@@ -46,9 +46,9 @@ public static class TraceContextPropagator
         var result = envelope.WithHeader(TraceParentHeaderName, traceParent);
 
         // Add tracestate if present
-        if (!string.IsNullOrEmpty(activity.TraceStateString))
+        if (activity.TraceStateString is { Length: > 0 } traceStateString)
         {
-            result = result.WithHeader(TraceStateHeaderName, activity.TraceStateString);
+            result = result.WithHeader(TraceStateHeaderName, traceStateString);
         }
 
         return result;
@@ -77,7 +77,7 @@ public static class TraceContextPropagator
         }
 
         var traceParent = ReadTextHeader(envelope, TraceParentHeaderName);
-        if (string.IsNullOrEmpty(traceParent))
+        if (traceParent is null || traceParent.Length == 0)
         {
             return default;
         }

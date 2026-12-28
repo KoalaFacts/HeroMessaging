@@ -417,7 +417,7 @@ public sealed class SqlServerIdempotencyStore : IIdempotencyStore
     /// <returns>The deserialized object, or null if the JSON is null or empty.</returns>
     private object? DeserializeResult(string? json)
     {
-        if (string.IsNullOrEmpty(json))
+        if (json is null || json.Length == 0)
             return null;
 
         try

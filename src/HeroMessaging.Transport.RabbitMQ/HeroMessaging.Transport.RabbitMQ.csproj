@@ -3,6 +3,7 @@
   <PropertyGroup>
     <Description>Production-ready RabbitMQ transport plugin for HeroMessaging. Features connection pooling, publisher confirms, automatic reconnection, and declarative topology configuration.</Description>
     <PackageTags>messaging;rabbitmq;amqp;transport;distributed;messagebus</PackageTags>
+    <IsAotCompatible Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
   </PropertyGroup>
 
   <ItemGroup>
@@ -13,7 +14,7 @@
     <PackageReference Include="RabbitMQ.Client" />
   </ItemGroup>
 
-  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' OR '$(TargetFramework)' == 'net6.0' OR '$(TargetFramework)' == 'net7.0'">
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0' Or '$(TargetFramework)' == 'netstandard2.1' Or '$(TargetFramework)' == 'net6.0' Or '$(TargetFramework)' == 'net7.0'">
     <PackageReference Include="Microsoft.Bcl.TimeProvider" />
   </ItemGroup>
 

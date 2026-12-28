@@ -299,7 +299,7 @@ public class PostgreSqlSagaRepository<TSaga> : ISagaRepository<TSaga>, IDisposab
         await connection.OpenAsync(cancellationToken);
 
         // Start transaction for read-update consistency
-        using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        using var transaction = await PostgreSqlCompat.BeginTransactionAsync(connection, IsolationLevel.ReadCommitted, cancellationToken);
 
         try
         {

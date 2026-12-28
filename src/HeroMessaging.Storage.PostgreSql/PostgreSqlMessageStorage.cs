@@ -155,7 +155,7 @@ public class PostgreSqlMessageStorage : IMessageStorage
         {
             var createSchemaSql = $"CREATE SCHEMA IF NOT EXISTS {_options.Schema}";
 
-            await using var schemaCommand = new NpgsqlCommand(createSchemaSql, connection, transaction);
+            using var schemaCommand = new NpgsqlCommand(createSchemaSql, connection, transaction);
             await schemaCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -179,7 +179,7 @@ public class PostgreSqlMessageStorage : IMessageStorage
             CREATE INDEX IF NOT EXISTS idx_{_options.MessagesTableName}_expires_at ON {_tableName}(expires_at) WHERE expires_at IS NOT NULL;
             """;
 
-        await using var command = new NpgsqlCommand(createTableSql, connection, transaction);
+        using var command = new NpgsqlCommand(createTableSql, connection, transaction);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
     /// <summary>
@@ -714,7 +714,7 @@ public class PostgreSqlMessageStorage : IMessageStorage
 
         var connection = new NpgsqlConnection(_connectionString);
         await connection.OpenAsync(cancellationToken);
-        var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        var transaction = await PostgreSqlCompat.BeginTransactionAsync(connection, IsolationLevel.ReadCommitted, cancellationToken);
 
         return new PostgreSqlStorageTransaction(connection, transaction);
     }

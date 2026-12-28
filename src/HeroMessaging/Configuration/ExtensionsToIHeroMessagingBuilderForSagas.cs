@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Sagas;
 using HeroMessaging.Orchestration;
 using Microsoft.Extensions.DependencyInjection;
@@ -98,7 +101,11 @@ public static class ExtensionsToIHeroMessagingBuilderForSagas
     /// <typeparam name="TRepository">The repository implementation type</typeparam>
     /// <param name="builder">The HeroMessaging builder</param>
     /// <returns>The builder for method chaining</returns>
+#if NET6_0_OR_GREATER
+    public static IHeroMessagingBuilder UseSagaRepository<TSaga, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TRepository>(
+#else
     public static IHeroMessagingBuilder UseSagaRepository<TSaga, TRepository>(
+#endif
         this IHeroMessagingBuilder builder)
         where TSaga : class, ISaga
         where TRepository : class, ISagaRepository<TSaga>

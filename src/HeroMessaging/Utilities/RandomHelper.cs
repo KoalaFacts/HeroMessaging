@@ -1,3 +1,5 @@
+using HeroMessaging.Utilities;
+
 namespace HeroMessaging.Utilities;
 
 /// <summary>
@@ -8,5 +10,5 @@ internal static class RandomHelper
     /// <summary>
     /// Gets the shared Random instance
     /// </summary>
-    public static Random Instance => Random.Shared;
+    public static Random Instance => CompatibilityHelpers.SharedRandom();
 }

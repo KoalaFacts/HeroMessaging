@@ -217,7 +217,7 @@ public class DefaultConnectionResiliencePolicy(
                 _logger.LogWarning(ex, "Transient error in operation {OperationName}. Retry {RetryCount}/{MaxRetries} after {DelayMs}ms",
                     operationName, retryCount, maxRetries, delay.TotalMilliseconds);
 
-                await Task.Delay(delay, _timeProvider, cancellationToken);
+                await CompatibilityHelpers.DelayAsync(delay, _timeProvider, cancellationToken);
             }
             catch (Exception ex)
             {

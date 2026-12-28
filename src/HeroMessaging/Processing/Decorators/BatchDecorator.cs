@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using System.Collections.Concurrent;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Processing;
@@ -317,7 +318,7 @@ public sealed class BatchDecorator : MessageProcessorDecorator, IAsyncDisposable
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         // Create timeout task using TimeProvider (enables FakeTimeProvider testing)
-        var delayTask = Task.Delay(_options.BatchTimeout, _timeProvider, timeoutCts.Token);
+        var delayTask = CompatibilityHelpers.DelayAsync(_options.BatchTimeout, _timeProvider, timeoutCts.Token);
 
         // Create signal wait task
         var signalTask = _batchSignal.WaitAsync(timeoutCts.Token);

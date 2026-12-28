@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -26,7 +29,11 @@ public interface ISerializationBuilder
     /// <summary>
     /// Use custom serializer implementation
     /// </summary>
+#if NET6_0_OR_GREATER
+    ISerializationBuilder UseCustom<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IMessageSerializer;
+#else
     ISerializationBuilder UseCustom<T>() where T : class, IMessageSerializer;
+#endif
 
     /// <summary>
     /// Use custom serializer instance
@@ -36,13 +43,21 @@ public interface ISerializationBuilder
     /// <summary>
     /// Add serializer for specific message type
     /// </summary>
+#if NET6_0_OR_GREATER
+    ISerializationBuilder AddTypeSerializer<TMessage, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TSerializer>()
+#else
     ISerializationBuilder AddTypeSerializer<TMessage, TSerializer>()
+#endif
         where TSerializer : class, IMessageSerializer;
 
     /// <summary>
     /// Set default serializer
     /// </summary>
+#if NET6_0_OR_GREATER
+    ISerializationBuilder SetDefault<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] T>() where T : class, IMessageSerializer;
+#else
     ISerializationBuilder SetDefault<T>() where T : class, IMessageSerializer;
+#endif
 
     /// <summary>
     /// Enable compression for all serializers

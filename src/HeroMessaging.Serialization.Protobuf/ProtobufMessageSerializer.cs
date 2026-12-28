@@ -36,7 +36,14 @@ public sealed class ProtobufTypeRegistry
     /// </summary>
     public ProtobufTypeRegistry Register(Type type)
     {
+#if NET6_0_OR_GREATER
         ArgumentNullException.ThrowIfNull(type);
+#else
+        if (type is null)
+        {
+            throw new ArgumentNullException(nameof(type));
+        }
+#endif
         var typeName = type.AssemblyQualifiedName;
         if (!string.IsNullOrEmpty(typeName))
         {
@@ -52,7 +59,7 @@ public sealed class ProtobufTypeRegistry
     /// </summary>
     public Type? TryResolve(string? typeName)
     {
-        if (string.IsNullOrEmpty(typeName))
+        if (typeName is null || typeName.Length == 0)
             return null;
 
         return _allowedTypes.TryGetValue(typeName, out var type) ? type : null;
@@ -176,7 +183,11 @@ public class ProtobufMessageSerializer(
         }
 
         stream.Position = 0;
+#if NETSTANDARD2_0
+        stream.GetBuffer().AsSpan(0, bytesWritten).CopyTo(destination);
+#else
         stream.Read(destination);
+#endif
         return bytesWritten;
     }
     /// <summary>
@@ -385,7 +396,11 @@ public class TypedProtobufMessageSerializer(
         }
 
         stream.Position = 0;
+#if NETSTANDARD2_0
+        stream.GetBuffer().AsSpan(0, bytesWritten).CopyTo(destination);
+#else
         stream.Read(destination);
+#endif
         return bytesWritten;
     }
     /// <summary>

@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Processing;
@@ -131,7 +134,11 @@ public interface IIdempotencyBuilder
     /// </summary>
     /// <typeparam name="TKeyGenerator">The key generator type.</typeparam>
     /// <returns>The builder for method chaining.</returns>
+#if NET6_0_OR_GREATER
+    IIdempotencyBuilder UseKeyGenerator<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TKeyGenerator>()
+#else
     IIdempotencyBuilder UseKeyGenerator<TKeyGenerator>()
+#endif
         where TKeyGenerator : class, IIdempotencyKeyGenerator;
 
     /// <summary>
@@ -145,7 +152,11 @@ public interface IIdempotencyBuilder
     /// </summary>
     /// <typeparam name="TStore">The storage type.</typeparam>
     /// <returns>The builder for method chaining.</returns>
+#if NET6_0_OR_GREATER
+    IIdempotencyBuilder UseStore<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TStore>()
+#else
     IIdempotencyBuilder UseStore<TStore>()
+#endif
         where TStore : class, IIdempotencyStore;
 }
 
@@ -158,7 +169,13 @@ internal sealed class IdempotencyBuilder : IIdempotencyBuilder
     private TimeSpan? _successTtl;
     private TimeSpan? _failureTtl;
     private bool _cacheFailures = true;
+#if NET6_0_OR_GREATER
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
+#endif
     private Type? _keyGeneratorType;
+#if NET6_0_OR_GREATER
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)]
+#endif
     private Type? _storeType;
 
     public IdempotencyBuilder(IServiceCollection services)
@@ -196,7 +213,11 @@ internal sealed class IdempotencyBuilder : IIdempotencyBuilder
         return this;
     }
 
+#if NET6_0_OR_GREATER
+    public IIdempotencyBuilder UseKeyGenerator<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TKeyGenerator>()
+#else
     public IIdempotencyBuilder UseKeyGenerator<TKeyGenerator>()
+#endif
         where TKeyGenerator : class, IIdempotencyKeyGenerator
     {
         _keyGeneratorType = typeof(TKeyGenerator);
@@ -209,7 +230,11 @@ internal sealed class IdempotencyBuilder : IIdempotencyBuilder
         return this;
     }
 
+#if NET6_0_OR_GREATER
+    public IIdempotencyBuilder UseStore<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TStore>()
+#else
     public IIdempotencyBuilder UseStore<TStore>()
+#endif
         where TStore : class, IIdempotencyStore
     {
         _storeType = typeof(TStore);

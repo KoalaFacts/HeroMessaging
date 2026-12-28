@@ -177,7 +177,7 @@ public class PostgreSqlDeadLetterQueue : IDeadLetterQueue
             if (message != null)
             {
                 var metadataJson = reader.IsDBNull(11) ? null : reader.GetString(11);
-                var metadata = !string.IsNullOrEmpty(metadataJson)
+                var metadata = metadataJson is { Length: > 0 }
                     ? _jsonSerializer.DeserializeFromString<Dictionary<string, object>>(metadataJson, _jsonOptions) ?? []
                     : [];
 

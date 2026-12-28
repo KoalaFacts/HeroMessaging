@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions.Plugins;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -26,7 +27,7 @@ public class PluginDiscoveryService
     {
         _discovery = discovery ?? throw new ArgumentNullException(nameof(discovery));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
-        ArgumentNullException.ThrowIfNull(loader);
+        CompatibilityHelpers.ThrowIfNull(loader);
         _services = services ?? throw new ArgumentNullException(nameof(services));
         _logger = logger;
     }

@@ -10,13 +10,21 @@ namespace HeroMessaging.Idempotency;
 /// </summary>
 internal static class IdempotencyFailureClassifier
 {
+#if NETSTANDARD2_0
+    private static readonly ConditionalWeakTable<Exception, object> NonCacheableFailures = new();
+#else
     private static readonly ConditionalWeakTable<Exception, object> NonCacheableFailures = [];
+#endif
     private static readonly object Marker = new();
 
     public static void MarkNonCacheable(Exception exception)
     {
-        ArgumentNullException.ThrowIfNull(exception);
+        CompatibilityHelpers.ThrowIfNull(exception);
+#if NETSTANDARD2_0
+        NonCacheableFailures.GetValue(exception, static _ => Marker);
+#else
         NonCacheableFailures.AddOrUpdate(exception, Marker);
+#endif
     }
 
     public static bool IsNonCacheable(Exception exception)

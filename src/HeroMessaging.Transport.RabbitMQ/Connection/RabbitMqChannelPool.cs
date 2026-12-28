@@ -14,10 +14,17 @@ internal sealed class RabbitMqChannelPool : IAsyncDisposable
     private readonly IConnection _connection;
     private readonly ILogger<RabbitMqChannelPool> _logger;
     private readonly ConcurrentBag<PooledChannel> _channels = [];
+#if NETSTANDARD2_0
+    // Weak keys prevent an abandoned externally disposed overflow channel from being retained by the pool.
+    private readonly ConditionalWeakTable<IChannel, TemporaryChannelMarker> _temporaryChannels = new();
+    // Weak ownership keys avoid retaining channels that a consumer abandoned or disposed externally.
+    private readonly ConditionalWeakTable<IChannel, RetainedChannelMarker> _retainedChannels = new();
+#else
     // Weak keys prevent an abandoned externally disposed overflow channel from being retained by the pool.
     private readonly ConditionalWeakTable<IChannel, TemporaryChannelMarker> _temporaryChannels = [];
     // Weak ownership keys avoid retaining channels that a consumer abandoned or disposed externally.
     private readonly ConditionalWeakTable<IChannel, RetainedChannelMarker> _retainedChannels = [];
+#endif
 #if NET9_0_OR_GREATER
     private readonly System.Threading.Lock _returnLock = new();
 #else

@@ -50,7 +50,11 @@ public class GZipCompressionProvider : ICompressionProvider
 
         using (var gzip = new GZipStream(output, gzipLevel))
         {
+#if NETSTANDARD2_0
+            await gzip.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
+#else
             await gzip.WriteAsync(data, cancellationToken).ConfigureAwait(false);
+#endif
         }
 
         return output.ToArray();
@@ -75,7 +79,11 @@ public class GZipCompressionProvider : ICompressionProvider
         int bytesRead;
         long totalBytesRead = 0;
 
+#if NETSTANDARD2_0
+        while ((bytesRead = await gzip.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
+#else
         while ((bytesRead = await gzip.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+#endif
         {
             totalBytesRead += bytesRead;
             if (totalBytesRead > _maxDecompressedSize)
@@ -85,7 +93,11 @@ public class GZipCompressionProvider : ICompressionProvider
                     "This may indicate a decompression bomb attack.");
             }
 
+#if NETSTANDARD2_0
+            await output.WriteAsync(buffer, 0, bytesRead, cancellationToken).ConfigureAwait(false);
+#else
             await output.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
+#endif
         }
 
         return output.ToArray();
@@ -101,7 +113,12 @@ public class GZipCompressionProvider : ICompressionProvider
         using var output = new MemoryStream(destination.Length);
         using (var gzip = new GZipStream(output, gzipLevel, leaveOpen: true))
         {
+#if NETSTANDARD2_0
+            var temp = source.ToArray();
+            gzip.Write(temp, 0, temp.Length);
+#else
             gzip.Write(source);
+#endif
         }
 
         var bytesWritten = (int)output.Position;
@@ -111,7 +128,12 @@ public class GZipCompressionProvider : ICompressionProvider
         }
 
         output.Position = 0;
+#if NETSTANDARD2_0
+        var compressed = output.ToArray();
+        compressed.AsSpan(0, bytesWritten).CopyTo(destination);
+#else
         output.Read(destination);
+#endif
         return bytesWritten;
     }
 
@@ -150,6 +172,20 @@ public class GZipCompressionProvider : ICompressionProvider
 
         var totalRead = 0;
         int bytesRead;
+#if NETSTANDARD2_0
+        var readBuffer = new byte[Math.Min(destination.Length == 0 ? 1 : destination.Length, 81920)];
+        while (totalRead < destination.Length &&
+            (bytesRead = gzip.Read(readBuffer, 0, Math.Min(readBuffer.Length, destination.Length - totalRead))) > 0)
+        {
+            readBuffer.AsSpan(0, bytesRead).CopyTo(destination[totalRead..]);
+            totalRead += bytesRead;
+            if (totalRead > _maxDecompressedSize)
+            {
+                throw new InvalidOperationException(
+                    $"Decompressed data exceeds maximum allowed size of {_maxDecompressedSize} bytes.");
+            }
+        }
+#else
         while ((bytesRead = gzip.Read(destination[totalRead..])) > 0)
         {
             totalRead += bytesRead;
@@ -159,6 +195,7 @@ public class GZipCompressionProvider : ICompressionProvider
                     $"Decompressed data exceeds maximum allowed size of {_maxDecompressedSize} bytes.");
             }
         }
+#endif
 
         if (totalRead == destination.Length && gzip.ReadByte() >= 0)
         {
@@ -202,7 +239,11 @@ public class GZipCompressionProvider : ICompressionProvider
             CompressionLevel.None => SysCompressionLevel.NoCompression,
             CompressionLevel.Fastest => SysCompressionLevel.Fastest,
             CompressionLevel.Optimal => SysCompressionLevel.Optimal,
+#if NET6_0_OR_GREATER
             CompressionLevel.SmallestSize => SysCompressionLevel.SmallestSize,
+#else
+            CompressionLevel.SmallestSize => SysCompressionLevel.Optimal,
+#endif
             _ => SysCompressionLevel.Optimal
         };
     }

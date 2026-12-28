@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Sagas;
@@ -31,7 +32,7 @@ public class SagaOrchestrator<TSaga> where TSaga : class, ISaga, new()
         _stateMachine = stateMachine ?? throw new ArgumentNullException(nameof(stateMachine));
         _services = services ?? throw new ArgumentNullException(nameof(services));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-        ArgumentNullException.ThrowIfNull(timeProvider);
+        CompatibilityHelpers.ThrowIfNull(timeProvider);
     }
 
     /// <summary>

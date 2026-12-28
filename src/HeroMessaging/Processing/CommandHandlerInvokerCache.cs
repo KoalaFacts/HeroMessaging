@@ -9,15 +9,18 @@ internal static class CommandHandlerInvokerCache
 {
     private static readonly ConcurrentDictionary<Type, CommandInvoker> Commands = new();
     private static readonly MethodInfo CreateCommandMethod = typeof(CommandHandlerInvokerCache)
-        .GetMethod(nameof(CreateCommandInvoker), BindingFlags.NonPublic | BindingFlags.Static)!;
+        .GetMethod(nameof(CreateCommandInvoker), BindingFlags.NonPublic | BindingFlags.Static)
+        ?? throw new InvalidOperationException($"Missing {nameof(CreateCommandInvoker)}.");
     private static readonly MethodInfo CreateResponseMethod = typeof(CommandHandlerInvokerCache)
-        .GetMethod(nameof(CreateResponseInvoker), BindingFlags.NonPublic | BindingFlags.Static)!;
+        .GetMethod(nameof(CreateResponseInvoker), BindingFlags.NonPublic | BindingFlags.Static)
+        ?? throw new InvalidOperationException($"Missing {nameof(CreateResponseInvoker)}.");
 
     public static CommandInvoker Get(Type commandType) => Commands.GetOrAdd(commandType, static type =>
     {
         var handlerType = typeof(ICommandHandler<>).MakeGenericType(type);
-        var invoke = (Func<object, ICommand, CancellationToken, Task>)CreateCommandMethod
-            .MakeGenericMethod(type).Invoke(null, null)!;
+        var invoke = (Func<object, ICommand, CancellationToken, Task>)(CreateCommandMethod
+            .MakeGenericMethod(type).Invoke(null, null)
+            ?? throw new InvalidOperationException($"Failed to create invoker for {type.FullName}."));
         return new CommandInvoker(handlerType, invoke);
     });
 
@@ -25,8 +28,9 @@ internal static class CommandHandlerInvokerCache
         ResponseCache<TResponse>.Invokers.GetOrAdd(commandType, static type =>
         {
             var handlerType = typeof(ICommandHandler<,>).MakeGenericType(type, typeof(TResponse));
-            var invoke = (Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>)CreateResponseMethod
-                .MakeGenericMethod(type, typeof(TResponse)).Invoke(null, null)!;
+            var invoke = (Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>)(CreateResponseMethod
+                .MakeGenericMethod(type, typeof(TResponse)).Invoke(null, null)
+                ?? throw new InvalidOperationException($"Failed to create response invoker for {type.FullName}."));
             return new ResponseInvoker<TResponse>(handlerType, invoke);
         });
 

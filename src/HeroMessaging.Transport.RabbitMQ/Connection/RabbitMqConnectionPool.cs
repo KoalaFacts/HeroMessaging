@@ -112,7 +112,7 @@ internal sealed class RabbitMqConnectionPool : IAsyncDisposable
             {
                 _logger.LogWarning("Connection pool is full ({MaxSize} connections). Waiting for available connection...", _options.MaxPoolSize);
             }
-            await Task.Delay(TimeSpan.FromMilliseconds(100), _timeProvider, cancellationToken).ConfigureAwait(false);
+            await RabbitMqCompat.DelayAsync(TimeSpan.FromMilliseconds(100), _timeProvider, cancellationToken).ConfigureAwait(false);
         }
 
         throw new InvalidOperationException($"Unable to acquire connection from pool after {MaxGetConnectionRetries} attempts. Pool may be exhausted.");
@@ -299,7 +299,11 @@ internal sealed class RabbitMqConnectionPool : IAsyncDisposable
 
         _logger.LogInformation("Disposing RabbitMQ connection pool...");
 
+#if NETSTANDARD2_0
+        _healthCheckTimer.Dispose();
+#else
         await _healthCheckTimer.DisposeAsync().ConfigureAwait(false);
+#endif
         _createConnectionLock.Dispose();
 
         // Close all connections asynchronously

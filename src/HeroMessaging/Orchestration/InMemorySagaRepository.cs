@@ -38,7 +38,7 @@ public class InMemorySagaRepository<TSaga> : ISagaRepository<TSaga>
         cancellationToken.ThrowIfCancellationRequested();
 
         _sagas.TryGetValue(correlationId, out var saga);
-        return Task.FromResult(saga);
+        return Task.FromResult<TSaga?>(saga);
     }
 
     /// <summary>

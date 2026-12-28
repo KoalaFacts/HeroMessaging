@@ -16,7 +16,7 @@ internal sealed class SqlServerInboxClaim(SqlConnection connection, string resou
         }
         finally
         {
-            await connection.DisposeAsync().ConfigureAwait(false);
+            await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
 }

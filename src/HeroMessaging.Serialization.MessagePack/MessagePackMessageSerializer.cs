@@ -83,7 +83,7 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
     {
         if (message == null) return 0;
 
-        var bufferWriter = new ArrayBufferWriter<byte>(destination.Length);
+        using var bufferWriter = new PooledByteBufferWriter(destination.Length);
         MessagePackSerializer.Serialize(bufferWriter, message, _messagePackOptions);
 
         var written = bufferWriter.WrittenSpan;
@@ -179,7 +179,11 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
         using var output = new MemoryStream();
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
 
+#if NETSTANDARD2_0
+        await gzip.CopyToAsync(output, 81920, cancellationToken).ConfigureAwait(false);
+#else
         await gzip.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+#endif
         return output.ToArray();
     }
 }
@@ -273,7 +277,7 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
     {
         if (message == null) return 0;
 
-        var bufferWriter = new ArrayBufferWriter<byte>(destination.Length);
+        using var bufferWriter = new PooledByteBufferWriter(destination.Length);
         MessagePackSerializer.Serialize(bufferWriter, message, _messagePackOptions);
 
         var written = bufferWriter.WrittenSpan;
@@ -370,7 +374,11 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
         using var output = new MemoryStream();
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
 
+#if NETSTANDARD2_0
+        await gzip.CopyToAsync(output, 81920, cancellationToken).ConfigureAwait(false);
+#else
         await gzip.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
+#endif
         return output.ToArray();
     }
 }

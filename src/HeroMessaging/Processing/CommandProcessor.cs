@@ -58,18 +58,101 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     /// Executes send async.
     /// </summary>
 
-    public async Task SendAsync(ICommand command, CancellationToken cancellationToken = default)
+    public Task SendAsync(ICommand command, CancellationToken cancellationToken = default)
     {
-        CompatibilityHelpers.ThrowIfNull(command, nameof(command));
+        if (command is null)
+        {
+            return Task.FromException(new ArgumentNullException(nameof(command)));
+        }
 
         if (!_isRunning)
         {
-            throw new ObjectDisposedException(nameof(CommandProcessor));
+            return Task.FromException(new ObjectDisposedException(nameof(CommandProcessor)));
         }
 
-        var invoker = CommandHandlerInvokerCache.Get(command.GetType());
-        var handler = _serviceProvider.GetService(invoker.HandlerType) ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+        CommandHandlerInvokerCache.CommandInvoker invoker;
+        object handler;
+        try
+        {
+            invoker = CommandHandlerInvokerCache.Get(command.GetType());
+            handler = _serviceProvider.GetService(invoker.HandlerType)
+                ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException(ex);
+        }
 
+        if (_idempotency is null && _processingLock.Wait(0))
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                _processingLock.Release();
+                return Task.FromCanceled(cancellationToken);
+            }
+
+            var startTime = _timeProvider.GetTimestamp();
+            Task execution;
+            bool ranToCompletion;
+            try
+            {
+                execution = invoker.Invoke(handler, command, cancellationToken);
+                ranToCompletion = execution.Status == TaskStatus.RanToCompletion;
+            }
+            catch (OperationCanceledException ex)
+            {
+                _processingLock.Release();
+                return RethrowAsync(ex);
+            }
+            catch (Exception ex)
+            {
+                _metrics.RecordFailure();
+                _logger.LogError(ex, "Error processing command {CommandType}", command.GetType().Name);
+                _processingLock.Release();
+                return Task.FromException(ex);
+            }
+
+            if (ranToCompletion)
+            {
+                var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+                _metrics.RecordSuccess((long)elapsedMs);
+                _processingLock.Release();
+                return Task.CompletedTask;
+            }
+
+            return CompleteAfterLockAsync(command, execution, startTime);
+        }
+
+        return SendSlowAsync(command, invoker.HandlerType, handler, invoker, cancellationToken);
+    }
+
+    private async Task CompleteAfterLockAsync(ICommand command, Task execution, long startTime)
+    {
+        try
+        {
+            await execution.ConfigureAwait(false);
+            var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+            _metrics.RecordSuccess((long)elapsedMs);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _metrics.RecordFailure();
+            _logger.LogError(ex, "Error processing command {CommandType}", command.GetType().Name);
+            throw;
+        }
+        finally
+        {
+            _processingLock.Release();
+        }
+    }
+
+    private async Task SendSlowAsync(ICommand command, Type handlerType, object handler,
+        CommandHandlerInvokerCache.CommandInvoker invoker, CancellationToken cancellationToken)
+    {
         await _processingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -81,7 +164,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             }
             else
             {
-                await InvokeIdempotentAsync(_idempotency, handler, invoker.HandlerType, command, cancellationToken)
+                await InvokeIdempotentAsync(_idempotency, handler, handlerType, command, cancellationToken)
                     .ConfigureAwait(false);
             }
             var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
@@ -107,18 +190,103 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     /// Executes send async.
     /// </summary>
 
-    public async Task<TResponse> SendAsync<TResponse>(ICommand<TResponse> command, CancellationToken cancellationToken = default)
+    public Task<TResponse> SendAsync<TResponse>(ICommand<TResponse> command, CancellationToken cancellationToken = default)
     {
-        CompatibilityHelpers.ThrowIfNull(command, nameof(command));
+        if (command is null)
+        {
+            return Task.FromException<TResponse>(new ArgumentNullException(nameof(command)));
+        }
 
         if (!_isRunning)
         {
-            throw new ObjectDisposedException(nameof(CommandProcessor));
+            return Task.FromException<TResponse>(new ObjectDisposedException(nameof(CommandProcessor)));
         }
 
-        var invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
-        var handler = _serviceProvider.GetService(invoker.HandlerType) ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+        CommandHandlerInvokerCache.ResponseInvoker<TResponse> invoker;
+        object handler;
+        try
+        {
+            invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
+            handler = _serviceProvider.GetService(invoker.HandlerType)
+                ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<TResponse>(ex);
+        }
 
+        if (_responseIdempotency is null && _processingLock.Wait(0))
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                _processingLock.Release();
+                return Task.FromCanceled<TResponse>(cancellationToken);
+            }
+
+            var startTime = _timeProvider.GetTimestamp();
+            Task<TResponse> execution;
+            bool ranToCompletion;
+            try
+            {
+                execution = invoker.Invoke(handler, command, cancellationToken);
+                ranToCompletion = execution.Status == TaskStatus.RanToCompletion;
+            }
+            catch (OperationCanceledException ex)
+            {
+                _processingLock.Release();
+                return RethrowAsync<TResponse>(ex);
+            }
+            catch (Exception ex)
+            {
+                _metrics.RecordFailure();
+                _logger.LogError(ex, "Error processing command {CommandType}", command.GetType().Name);
+                _processingLock.Release();
+                return Task.FromException<TResponse>(ex);
+            }
+
+            if (ranToCompletion)
+            {
+                var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+                _metrics.RecordSuccess((long)elapsedMs);
+                _processingLock.Release();
+                return execution;
+            }
+
+            return CompleteAfterLockAsync(command, execution, startTime);
+        }
+
+        return SendSlowAsync(command, handler, invoker, cancellationToken);
+    }
+
+    private async Task<TResponse> CompleteAfterLockAsync<TResponse>(ICommand<TResponse> command,
+        Task<TResponse> execution, long startTime)
+    {
+        try
+        {
+            var result = await execution.ConfigureAwait(false);
+            var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+            _metrics.RecordSuccess((long)elapsedMs);
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _metrics.RecordFailure();
+            _logger.LogError(ex, "Error processing command {CommandType}", command.GetType().Name);
+            throw;
+        }
+        finally
+        {
+            _processingLock.Release();
+        }
+    }
+
+    private async Task<TResponse> SendSlowAsync<TResponse>(ICommand<TResponse> command, object handler,
+        CommandHandlerInvokerCache.ResponseInvoker<TResponse> invoker, CancellationToken cancellationToken)
+    {
         await _processingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -147,6 +315,19 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
         {
             _processingLock.Release();
         }
+    }
+
+    private static async Task RethrowAsync(Exception exception)
+    {
+        await Task.CompletedTask.ConfigureAwait(false);
+        ExceptionDispatchInfo.Capture(exception).Throw();
+    }
+
+    private static async Task<TResponse> RethrowAsync<TResponse>(Exception exception)
+    {
+        await Task.CompletedTask.ConfigureAwait(false);
+        ExceptionDispatchInfo.Capture(exception).Throw();
+        throw new InvalidOperationException("Unreachable.");
     }
     private static IdempotencyDecorator? CreateIdempotency(IServiceProvider serviceProvider, TimeProvider timeProvider,
         IMessageProcessor handlerStep)
@@ -280,6 +461,6 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     {
         _isRunning = false;
         _processingLock.Dispose();
-        return ValueTask.CompletedTask;
+        return CompatibilityHelpers.CompletedValueTask;
     }
 }

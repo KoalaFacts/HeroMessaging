@@ -3,6 +3,7 @@
   <PropertyGroup>
     <Description>High-performance lock-free ring buffer implementation for HeroMessaging</Description>
     <PackageTags>messaging;ringbuffer;lockfree;performance;disruptor</PackageTags>
+    <IsAotCompatible Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
   </PropertyGroup>
 
   <ItemGroup>

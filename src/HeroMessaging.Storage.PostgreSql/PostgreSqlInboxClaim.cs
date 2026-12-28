@@ -8,7 +8,7 @@ internal sealed class PostgreSqlInboxClaim(NpgsqlConnection connection, string r
     {
         try
         {
-            await using var command = new NpgsqlCommand("SELECT pg_advisory_unlock(hashtextextended(@resource, 0))", connection);
+            using var command = new NpgsqlCommand("SELECT pg_advisory_unlock(hashtextextended(@resource, 0))", connection);
             command.Parameters.AddWithValue("resource", resource);
             await command.ExecuteScalarAsync().ConfigureAwait(false);
         }

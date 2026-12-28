@@ -92,7 +92,7 @@ public class PostgreSqlUnitOfWork : IUnitOfWork
             await Connection.OpenAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        Transaction = await Connection.BeginTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
+        Transaction = await PostgreSqlCompat.BeginTransactionAsync(Connection, isolationLevel, cancellationToken).ConfigureAwait(false);
     }
     /// <summary>
     /// Executes commit async.

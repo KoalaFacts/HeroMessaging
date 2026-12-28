@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions.Policies;
 
 namespace HeroMessaging.Policies;
@@ -85,7 +86,7 @@ internal sealed class TokenBucket : IDisposable
 
             try
             {
-                await Task.Delay(waitTime, _timeProvider, cancellationToken);
+                await CompatibilityHelpers.DelayAsync(waitTime, _timeProvider, cancellationToken);
             }
             catch (OperationCanceledException)
             {

@@ -55,12 +55,12 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
         var key = new byte[KeySize];
         try
         {
-            RandomNumberGenerator.Fill(key);
+            CryptoCompat.FillRandom(key);
             return new HmacSha256MessageSigner(key, timeProvider, keyId);
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(key);
+            CryptoCompat.ZeroMemory(key);
         }
     }
     /// <summary>
@@ -119,7 +119,7 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
             var expectedSignature = hmac.ComputeHash(data);
 
             // Use constant-time comparison to prevent timing attacks
-            var isValid = CryptographicOperations.FixedTimeEquals(expectedSignature, signature.SignatureBytes);
+            var isValid = CryptoCompat.FixedTimeEquals(expectedSignature, signature.SignatureBytes);
 
             return Task.FromResult(isValid);
         }
@@ -140,8 +140,7 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
 
         try
         {
-            using var hmac = new HMACSHA256(_key);
-            if (!hmac.TryComputeHash(data, signature, out var bytesWritten))
+            if (!CryptoCompat.TryComputeHmacSha256(_key, data, signature, out var bytesWritten))
             {
                 throw new SecurityException("Failed to compute HMAC signature");
             }
@@ -183,16 +182,13 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
         {
             Span<byte> expectedSignature = stackalloc byte[HashSize];
 
-            using (var hmac = new HMACSHA256(_key))
+            if (!CryptoCompat.TryComputeHmacSha256(_key, data, expectedSignature, out _))
             {
-                if (!hmac.TryComputeHash(data, expectedSignature, out _))
-                {
-                    return false;
-                }
+                return false;
             }
 
             // Use built-in constant-time comparison to prevent timing attacks
-            return CryptographicOperations.FixedTimeEquals(expectedSignature, signature);
+            return CryptoCompat.FixedTimeEquals(expectedSignature, signature);
         }
         catch (CryptographicException)
         {
@@ -208,12 +204,12 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
         if (_disposed) return;
 
         // Securely clear the key from memory
-        CryptographicOperations.ZeroMemory(_key);
+        CryptoCompat.ZeroMemory(_key);
         _disposed = true;
     }
 
     private void ThrowIfDisposed()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        CryptoCompat.ThrowIfDisposed(_disposed, this);
     }
 }

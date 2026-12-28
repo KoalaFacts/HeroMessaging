@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -133,7 +136,11 @@ public class ObservabilityBuilder : IObservabilityBuilder
     /// Executes add custom provider.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public IObservabilityBuilder AddCustomProvider<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] T>(Action<T>? configure = null) where T : class
+#else
     public IObservabilityBuilder AddCustomProvider<T>(Action<T>? configure = null) where T : class
+#endif
     {
         var instance = Activator.CreateInstance<T>();
         configure?.Invoke(instance);

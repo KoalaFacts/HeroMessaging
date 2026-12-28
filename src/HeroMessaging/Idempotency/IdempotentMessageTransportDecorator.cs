@@ -43,8 +43,8 @@ internal class IdempotentMessageTransportDecorator : IMessageTransport
 
     internal static IMessageTransport WrapIfConfigured(IMessageTransport inner, IServiceProvider serviceProvider)
     {
-        ArgumentNullException.ThrowIfNull(inner);
-        ArgumentNullException.ThrowIfNull(serviceProvider);
+        CompatibilityHelpers.ThrowIfNull(inner);
+        CompatibilityHelpers.ThrowIfNull(serviceProvider);
 
         if (inner is IdempotentMessageTransportDecorator)
         {
@@ -108,7 +108,7 @@ internal class IdempotentMessageTransportDecorator : IMessageTransport
         ConsumerOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(handler);
+        CompatibilityHelpers.ThrowIfNull(handler);
 
         var effectiveOptions = options ?? ConsumerOptions.Default;
         if (effectiveOptions.Properties is not null &&

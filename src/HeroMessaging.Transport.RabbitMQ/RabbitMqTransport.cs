@@ -128,7 +128,7 @@ public sealed class RabbitMqTransport : IConfirmedQueueTransport, IConfirmedPubl
         // The cleanup keeps running even when a caller was already canceled.
         return cancellationToken.IsCancellationRequested
             ? Task.FromCanceled(cancellationToken)
-            : disconnectTask.WaitAsync(cancellationToken);
+            : disconnectTask.IsCompleted ? disconnectTask : RabbitMqCompat.WaitAsync(disconnectTask, cancellationToken);
     }
 
     private async Task DisconnectCoreAsync(Task[] stopTasks)
@@ -478,7 +478,7 @@ public sealed class RabbitMqTransport : IConfirmedQueueTransport, IConfirmedPubl
         DeadLetterReplayOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(deadLetterQueue.Name, nameof(deadLetterQueue));
+        RabbitMqCompat.ThrowIfNullOrWhiteSpace(deadLetterQueue.Name, nameof(deadLetterQueue));
         options ??= new DeadLetterReplayOptions();
         if (options.MaxMessages <= 0)
         {

@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using System.Threading.Channels;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Messages;
@@ -214,7 +215,7 @@ public sealed class StorageBackedScheduler : IMessageScheduler, IAsyncDisposable
         {
             try
             {
-                await Task.Delay(_options.PollingInterval, _timeProvider, cancellationToken);
+                await CompatibilityHelpers.DelayAsync(_options.PollingInterval, _timeProvider, cancellationToken);
 
                 var dueMessages = await _storage.GetDueAsync(
                     _timeProvider.GetUtcNow(),
@@ -238,7 +239,7 @@ public sealed class StorageBackedScheduler : IMessageScheduler, IAsyncDisposable
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error in polling worker");
-                await Task.Delay(TimeSpan.FromSeconds(5), _timeProvider, cancellationToken);
+                await CompatibilityHelpers.DelayAsync(TimeSpan.FromSeconds(5), _timeProvider, cancellationToken);
             }
         }
 
@@ -304,7 +305,7 @@ public sealed class StorageBackedScheduler : IMessageScheduler, IAsyncDisposable
         {
             try
             {
-                await Task.Delay(_options.CleanupInterval, _timeProvider, cancellationToken);
+                await CompatibilityHelpers.DelayAsync(_options.CleanupInterval, _timeProvider, cancellationToken);
 
                 var olderThan = _timeProvider.GetUtcNow().Subtract(_options.CleanupAge);
                 var removed = await _storage.CleanupAsync(olderThan, cancellationToken);

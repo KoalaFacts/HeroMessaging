@@ -1,3 +1,4 @@
+using HeroMessaging.Utilities;
 using System.Collections.Concurrent;
 using System.Threading;
 using HeroMessaging.Abstractions.Messages;
@@ -276,7 +277,7 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
                 {
                     try
                     {
-                        await Task.Delay(TimeSpan.FromSeconds(60), _timeProvider, _disposeCts.Token);
+                        await CompatibilityHelpers.DelayAsync(TimeSpan.FromSeconds(60), _timeProvider, _disposeCts.Token);
 
                         _scheduledMessages.TryRemove(scheduleId, out _);
                     }

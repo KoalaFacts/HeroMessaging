@@ -75,7 +75,7 @@ public class InMemoryInboxStorage : IInboxStorage
     public Task<InboxEntry?> GetAsync(string messageId, CancellationToken cancellationToken = default)
     {
         _entries.TryGetValue(messageId, out var entry);
-        return Task.FromResult(entry);
+        return Task.FromResult<InboxEntry?>(entry);
     }
     /// <summary>
     /// Executes mark processed async.

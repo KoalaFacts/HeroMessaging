@@ -61,7 +61,7 @@ public class RetryDecorator(
 
                 context = context.WithRetry(retryCount + 1, context.FirstFailureTime);
 
-                await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+                await CompatibilityHelpers.DelayAsync(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
             }
 
             retryCount++;

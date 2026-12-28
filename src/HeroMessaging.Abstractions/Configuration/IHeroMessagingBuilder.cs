@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 using HeroMessaging.Abstractions.Plugins;
 using HeroMessaging.Abstractions.Storage;
@@ -25,18 +28,27 @@ public interface IHeroMessagingBuilder
     /// </summary>
     IHeroMessagingBuilder WithEventBus();
 
+#if !NETSTANDARD2_0
     /// <summary>
     /// Enables the event bus and configures its in-process capacity limits.
     /// </summary>
     /// <param name="configure">Configuration action for event bus options.</param>
     IHeroMessagingBuilder WithEventBus(Action<EventBusOptions> configure)
     {
+#if NET6_0_OR_GREATER
         ArgumentNullException.ThrowIfNull(configure);
+#else
+        if (configure is null)
+        {
+            throw new ArgumentNullException(nameof(configure));
+        }
+#endif
         var options = new EventBusOptions();
         configure(options);
         Services.AddSingleton(options);
         return WithEventBus();
     }
+#endif
 
     /// <summary>
     /// Enables queue-based message processing.
@@ -70,7 +82,11 @@ public interface IHeroMessagingBuilder
     /// Uses a custom storage implementation.
     /// </summary>
     /// <typeparam name="TStorage">The storage implementation type</typeparam>
+#if NET6_0_OR_GREATER
+    IHeroMessagingBuilder UseStorage<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TStorage>() where TStorage : class, IMessageStorage;
+#else
     IHeroMessagingBuilder UseStorage<TStorage>() where TStorage : class, IMessageStorage;
+#endif
 
     /// <summary>
     /// Uses a specific storage instance.
@@ -100,7 +116,11 @@ public interface IHeroMessagingBuilder
     /// Adds a messaging plugin.
     /// </summary>
     /// <typeparam name="TPlugin">The plugin type</typeparam>
+#if NET6_0_OR_GREATER
+    IHeroMessagingBuilder AddPlugin<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TPlugin>() where TPlugin : class, IMessagingPlugin;
+#else
     IHeroMessagingBuilder AddPlugin<TPlugin>() where TPlugin : class, IMessagingPlugin;
+#endif
 
     /// <summary>
     /// Adds a specific plugin instance.
@@ -113,7 +133,11 @@ public interface IHeroMessagingBuilder
     /// </summary>
     /// <typeparam name="TPlugin">The plugin type</typeparam>
     /// <param name="configure">Configuration action for the plugin</param>
+#if NET6_0_OR_GREATER
+    IHeroMessagingBuilder AddPlugin<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] TPlugin>(Action<TPlugin> configure) where TPlugin : class, IMessagingPlugin;
+#else
     IHeroMessagingBuilder AddPlugin<TPlugin>(Action<TPlugin> configure) where TPlugin : class, IMessagingPlugin;
+#endif
 
     /// <summary>
     /// Discovers and loads plugins from the default location.
@@ -206,3 +230,35 @@ public class ProcessingOptions
     /// </summary>
     public TimeSpan CircuitBreakerTimeout { get; set; } = TimeSpan.FromMinutes(1);
 }
+
+#if NETSTANDARD2_0
+/// <summary>
+/// Compatibility extensions for <see cref="IHeroMessagingBuilder"/> on <c>netstandard2.0</c>,
+/// which does not support default interface implementations.
+/// </summary>
+public static class HeroMessagingBuilderNetStandardExtensions
+{
+    /// <summary>
+    /// Enables the event bus and configures its in-process capacity limits.
+    /// </summary>
+    /// <param name="builder">The messaging builder.</param>
+    /// <param name="configure">Configuration action for event bus options.</param>
+    public static IHeroMessagingBuilder WithEventBus(this IHeroMessagingBuilder builder, Action<EventBusOptions> configure)
+    {
+        if (builder is null)
+        {
+            throw new ArgumentNullException(nameof(builder));
+        }
+
+        if (configure is null)
+        {
+            throw new ArgumentNullException(nameof(configure));
+        }
+
+        var options = new EventBusOptions();
+        configure(options);
+        builder.Services.AddSingleton(options);
+        return builder.WithEventBus();
+    }
+}
+#endif

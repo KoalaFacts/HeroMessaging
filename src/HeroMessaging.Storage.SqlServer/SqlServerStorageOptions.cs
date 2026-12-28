@@ -7,9 +7,14 @@ namespace HeroMessaging.Storage.SqlServer;
 /// </summary>
 public partial class SqlServerStorageOptions
 {
+#if NET7_0_OR_GREATER
     // Regex for valid SQL identifiers: alphanumeric and underscores, starting with letter or underscore
     [GeneratedRegex(@"^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled)]
     private static partial Regex SqlIdentifierRegex();
+#else
+    private static readonly Regex SqlIdentifierRegexInstance = new(@"^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled);
+    private static Regex SqlIdentifierRegex() => SqlIdentifierRegexInstance;
+#endif
     /// <summary>
     /// Connection string to SQL Server database
     /// </summary>

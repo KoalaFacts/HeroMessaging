@@ -53,7 +53,14 @@ public abstract class PollingBackgroundServiceBase<TWorkItem> : IAsyncDisposable
     /// </summary>
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
+#if NET7_0_OR_GREATER
         ObjectDisposedException.ThrowIf(_disposed, this);
+#else
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(GetType().FullName);
+        }
+#endif
 
         if (_cancellationTokenSource != null)
             return Task.CompletedTask;
@@ -80,7 +87,11 @@ public abstract class PollingBackgroundServiceBase<TWorkItem> : IAsyncDisposable
         if (_cancellationTokenSource == null)
             return;
 
+#if NET8_0_OR_GREATER
         await _cancellationTokenSource.CancelAsync().ConfigureAwait(false);
+#else
+        _cancellationTokenSource.Cancel();
+#endif
         _processingBlock.Complete();
 
         if (_pollingTask != null)
@@ -118,7 +129,7 @@ public abstract class PollingBackgroundServiceBase<TWorkItem> : IAsyncDisposable
                 var hasWork = workItems.Any();
                 var delay = GetPollingDelay(hasWork);
 
-                await Task.Delay(delay, TimeProvider, cancellationToken).ConfigureAwait(false);
+                await DelayAsync(delay, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -127,9 +138,57 @@ public abstract class PollingBackgroundServiceBase<TWorkItem> : IAsyncDisposable
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Error in {ServiceName} polling loop", GetServiceName());
-                await Task.Delay(GetErrorDelay(), TimeProvider, cancellationToken).ConfigureAwait(false);
+                await DelayAsync(GetErrorDelay(), cancellationToken).ConfigureAwait(false);
             }
         }
+    }
+
+    private Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+#if NET8_0_OR_GREATER
+        return Task.Delay(delay, TimeProvider, cancellationToken);
+#else
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled(cancellationToken);
+        }
+
+        if (delay == TimeSpan.Zero)
+        {
+            return Task.CompletedTask;
+        }
+
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ITimer timer = TimeProvider.CreateTimer(
+            static state => ((TaskCompletionSource<bool>)state).TrySetResult(true),
+            tcs,
+            delay,
+            Timeout.InfiniteTimeSpan);
+        CancellationTokenRegistration registration = cancellationToken.CanBeCanceled
+            ? cancellationToken.Register(
+                static state =>
+                {
+                    var (source, token) = ((TaskCompletionSource<bool>, CancellationToken))state;
+                    source.TrySetCanceled(token);
+                },
+                (tcs, cancellationToken))
+            : default;
+
+        return WaitAndDisposeAsync(tcs.Task, timer, registration);
+
+        static async Task WaitAndDisposeAsync(Task task, ITimer timerToDispose, CancellationTokenRegistration reg)
+        {
+            try
+            {
+                await task.ConfigureAwait(false);
+            }
+            finally
+            {
+                reg.Dispose();
+                timerToDispose.Dispose();
+            }
+        }
+#endif
     }
 
     /// <summary>

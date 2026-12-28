@@ -28,11 +28,13 @@ public interface IJsonSerializer
     /// </summary>
     string SerializeToString(object value, Type type, JsonSerializerOptions? options = null);
 
+#if !NETSTANDARD2_0
     /// <summary>
     /// Serializes an object to JSON UTF-8 bytes and writes to an ArrayBufferWriter.
     /// Allows caller to reuse the buffer or convert to string as needed.
     /// </summary>
     void SerializeToBuffer<T>(T value, ArrayBufferWriter<byte> buffer, JsonSerializerOptions? options = null);
+#endif
 
     /// <summary>
     /// Deserializes JSON from a UTF-8 string using span-based APIs with pooled buffers.

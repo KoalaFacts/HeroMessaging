@@ -132,7 +132,7 @@ public class PostgreSqlQueueStorage : IQueueStorage
         {
             var createSchemaSql = $"CREATE SCHEMA IF NOT EXISTS {_options.Schema}";
 
-            await using var schemaCommand = new NpgsqlCommand(createSchemaSql, connection, transaction);
+            using var schemaCommand = new NpgsqlCommand(createSchemaSql, connection, transaction);
             await schemaCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -155,7 +155,7 @@ public class PostgreSqlQueueStorage : IQueueStorage
             CREATE INDEX IF NOT EXISTS idx_{_options.QueueTableName}_visible_at ON {_tableName}(queue_name, visible_at, acknowledged) WHERE acknowledged = false;
             """;
 
-        await using var command = new NpgsqlCommand(createTableSql, connection, transaction);
+        using var command = new NpgsqlCommand(createTableSql, connection, transaction);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
     /// <summary>
@@ -224,7 +224,7 @@ public class PostgreSqlQueueStorage : IQueueStorage
             var now = _timeProvider.GetUtcNow();
 
             // Use a transaction to ensure atomic dequeue
-            var localTransaction = transaction ?? await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+            var localTransaction = transaction ?? await PostgreSqlCompat.BeginTransactionAsync(connection, IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
 
             try
             {
