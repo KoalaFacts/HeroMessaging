@@ -1,3 +1,4 @@
+using System.Buffers;
 using HeroMessaging.Internal;
 using Xunit;
 
@@ -105,5 +106,36 @@ public sealed class PooledByteBufferWriterTests
         writer.Dispose();
         Assert.Equal(0, writer.WrittenCount);
         Assert.Equal(0, writer.WrittenSpan.Length);
+    }
+
+    [Fact]
+    public void GrowthAndDispose_ReturnBuffersWithClearArrayTrue()
+    {
+        var pool = new RecordingArrayPool();
+        using (var writer = new PooledByteBufferWriter(pool, initialCapacity: 8))
+        {
+            var span = writer.GetSpan(64);
+            span[..64].Fill(0x5A);
+            writer.Advance(64);
+        }
+
+        Assert.True(pool.Returns.Count >= 2, $"Expected at least 2 buffer returns (growth + dispose), got {pool.Returns.Count}.");
+        Assert.All(pool.Returns, entry => Assert.True(entry.ClearArray));
+    }
+
+    private sealed class RecordingArrayPool : ArrayPool<byte>
+    {
+        public List<(byte[] Array, bool ClearArray)> Returns { get; } = [];
+
+        public override byte[] Rent(int minimumLength) => new byte[minimumLength];
+
+        public override void Return(byte[] array, bool clearArray = false)
+        {
+            Returns.Add((array, clearArray));
+            if (clearArray)
+            {
+                System.Array.Clear(array, 0, array.Length);
+            }
+        }
     }
 }

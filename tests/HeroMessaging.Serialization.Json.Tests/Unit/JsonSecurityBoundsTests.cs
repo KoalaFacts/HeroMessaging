@@ -119,4 +119,25 @@ public sealed class JsonSecurityBoundsTests
         var parsed = await serializer.DeserializeAsync<BoundedJsonPayload>(withCommentAndComma, ct);
         Assert.Equal("ok", parsed.Text);
     }
+
+    [Fact]
+    public async Task JsonMessageSerializer_MaxDepthExceeded_ThrowsJsonException()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var serializer = new JsonMessageSerializer(jsonOptions: new System.Text.Json.JsonSerializerOptions
+        {
+            MaxDepth = 2
+        });
+
+        var deeplyNested = System.Text.Encoding.UTF8.GetBytes("{\"a\":{\"b\":{\"c\":1}}}");
+
+        await Assert.ThrowsAsync<System.Text.Json.JsonException>(async () =>
+            await serializer.DeserializeAsync<object>(deeplyNested, ct));
+        await Assert.ThrowsAsync<System.Text.Json.JsonException>(async () =>
+            await serializer.DeserializeAsync(deeplyNested, typeof(object), ct));
+        Assert.Throws<System.Text.Json.JsonException>(() =>
+            serializer.Deserialize<object>(deeplyNested.AsSpan()));
+        Assert.Throws<System.Text.Json.JsonException>(() =>
+            serializer.Deserialize(deeplyNested.AsSpan(), typeof(object)));
+    }
 }

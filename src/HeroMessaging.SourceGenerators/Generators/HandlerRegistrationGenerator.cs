@@ -61,13 +61,34 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
 
         if (!handlerInterfaces.Any()) return null;
 
+        var supportsKeyedDi = context.SemanticModel.Compilation.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.IKeyedServiceProvider") is not null;
+
         return new HandlerInfo
         {
             TypeName = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
             ClassName = symbol.Name,
             Namespace = symbol.ContainingNamespace.ToDisplayString(),
             Interfaces = [.. handlerInterfaces.Select(i => i.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))],
-            Queries = context.SemanticModel.Compilation.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.IKeyedServiceProvider") is null
+            Commands = !supportsKeyedDi
+                ? []
+                : [.. handlerInterfaces.Where(i => i.Name == "ICommandHandler" && i.Arity == 1 &&
+                        i.ContainingNamespace.ToDisplayString() == "HeroMessaging.Abstractions.Handlers")
+                    .Select(i => new CommandInfo
+                    {
+                        Interface = i.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                        Command = i.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                    })],
+            ResponseCommands = !supportsKeyedDi
+                ? []
+                : [.. handlerInterfaces.Where(i => i.Name == "ICommandHandler" && i.Arity == 2 &&
+                        i.ContainingNamespace.ToDisplayString() == "HeroMessaging.Abstractions.Handlers")
+                    .Select(i => new ResponseCommandInfo
+                    {
+                        Interface = i.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                        Command = i.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                        Response = i.TypeArguments[1].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                    })],
+            Queries = !supportsKeyedDi
                 ? []
                 : [.. handlerInterfaces.Where(i => i.Name == "IQueryHandler" && i.Arity == 2 &&
                         i.ContainingNamespace.ToDisplayString() == "HeroMessaging.Abstractions.Handlers")
@@ -122,6 +143,28 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
                 sb.AppendLine($"        services.AddTransient(typeof({interfaceType}), typeof({handler.TypeName}));");
             }
 
+            foreach (var command in handler.Commands)
+            {
+                sb.AppendLine("        services.AddKeyedTransient<global::System.Tuple<object, global::System.Type, global::System.Func<object, object, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task>>>(");
+                sb.AppendLine($"            (typeof(global::HeroMessaging.Abstractions.Handlers.ICommandHandler<>), typeof({command.Command})), static (provider, _) =>");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                var handler = provider.GetService<{command.Interface}>() ?? throw new global::System.InvalidOperationException(\"No handler found for command type \" + typeof({command.Command}).Name);");
+                sb.AppendLine("                return global::System.Tuple.Create<object, global::System.Type, global::System.Func<object, object, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task>>(");
+                sb.AppendLine($"                    handler, typeof({command.Interface}), static (h, message, token) => (({command.Interface})h).HandleAsync(({command.Command})message, token));");
+                sb.AppendLine("            });");
+            }
+
+            foreach (var command in handler.ResponseCommands)
+            {
+                sb.AppendLine($"        services.AddKeyedTransient<global::System.Tuple<object, global::System.Type, global::System.Func<object, object, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task<{command.Response}>>>>(");
+                sb.AppendLine($"            (typeof(global::HeroMessaging.Abstractions.Handlers.ICommandHandler<,>), typeof({command.Command})), static (provider, _) =>");
+                sb.AppendLine("            {");
+                sb.AppendLine($"                var handler = provider.GetService<{command.Interface}>() ?? throw new global::System.InvalidOperationException(\"No handler found for command type \" + typeof({command.Command}).Name);");
+                sb.AppendLine($"                return global::System.Tuple.Create<object, global::System.Type, global::System.Func<object, object, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task<{command.Response}>>>(");
+                sb.AppendLine($"                    handler, typeof({command.Interface}), static (h, message, token) => (({command.Interface})h).HandleAsync(({command.Command})message, token));");
+                sb.AppendLine("            });");
+            }
+
             foreach (var query in handler.Queries)
             {
                 sb.AppendLine($"        services.AddKeyedTransient<global::System.Func<object, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task<{query.Response}>>>(");
@@ -147,7 +190,22 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
         public string ClassName { get; set; } = string.Empty;
         public string Namespace { get; set; } = string.Empty;
         public string[] Interfaces { get; set; } = [];
+        public CommandInfo[] Commands { get; set; } = [];
+        public ResponseCommandInfo[] ResponseCommands { get; set; } = [];
         public QueryInfo[] Queries { get; set; } = [];
+    }
+
+    private class CommandInfo
+    {
+        public string Interface { get; set; } = string.Empty;
+        public string Command { get; set; } = string.Empty;
+    }
+
+    private class ResponseCommandInfo
+    {
+        public string Interface { get; set; } = string.Empty;
+        public string Command { get; set; } = string.Empty;
+        public string Response { get; set; } = string.Empty;
     }
 
     private class QueryInfo
