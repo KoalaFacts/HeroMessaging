@@ -94,4 +94,29 @@ public sealed class JsonSecurityBoundsTests
         var decompressed = await compressed.DeserializeAsync<BoundedJsonPayload>(compressedBytes, ct);
         Assert.Equal(original.Text, decompressed.Text);
     }
+
+    [Fact]
+    public async Task JsonMessageSerializer_CustomWriterAndReaderOptions_ArePreserved()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var serializer = new JsonMessageSerializer(jsonOptions: new System.Text.Json.JsonSerializerOptions
+        {
+            WriteIndented = true,
+            AllowTrailingCommas = true,
+            ReadCommentHandling = System.Text.Json.JsonCommentHandling.Skip,
+            MaxDepth = 8
+        });
+
+        var bytes = await serializer.SerializeAsync(new BoundedJsonPayload { Text = "indented" }, ct);
+        var json = System.Text.Encoding.UTF8.GetString(bytes);
+        Assert.Contains("\n", json);
+
+        var spanBuffer = new byte[256];
+        var written = serializer.Serialize(new BoundedJsonPayload { Text = "indented" }, spanBuffer);
+        Assert.Contains("\n", System.Text.Encoding.UTF8.GetString(spanBuffer, 0, written));
+
+        var withCommentAndComma = System.Text.Encoding.UTF8.GetBytes("/* comment */ { \"Text\": \"ok\", }");
+        var parsed = await serializer.DeserializeAsync<BoundedJsonPayload>(withCommentAndComma, ct);
+        Assert.Equal("ok", parsed.Text);
+    }
 }

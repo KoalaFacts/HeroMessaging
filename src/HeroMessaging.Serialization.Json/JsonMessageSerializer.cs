@@ -14,8 +14,11 @@ public class JsonMessageSerializer(
     JsonSerializerOptions? jsonOptions = null,
     ICompressionProvider? compressionProvider = null) : IMessageSerializer
 {
+    private const int DefaultMaxDepth = 32;
     private readonly SerializationOptions _options = options ?? new SerializationOptions();
     private readonly JsonSerializerOptions _jsonOptions = jsonOptions ?? CreateDefaultOptions();
+    private readonly JsonWriterOptions _writerOptions = CreateWriterOptions(jsonOptions);
+    private readonly JsonReaderOptions _readerOptions = CreateReaderOptions(jsonOptions);
     private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider(
         options is { MaxMessageSize: > 0 } ? options.MaxMessageSize : GZipCompressionProvider.DefaultMaxDecompressedSize);
     /// <summary>
@@ -39,7 +42,7 @@ public class JsonMessageSerializer(
         byte[] data;
         using (var bufferWriter = new PooledByteBufferWriter())
         {
-            using (var writer = new Utf8JsonWriter(bufferWriter))
+            using (var writer = new Utf8JsonWriter(bufferWriter, _writerOptions))
             {
                 JsonSerializer.Serialize(writer, message, _jsonOptions);
             }
@@ -68,7 +71,7 @@ public class JsonMessageSerializer(
         if (message == null) return 0;
 
         using var bufferWriter = new PooledByteBufferWriter(destination.Length);
-        using var writer = new Utf8JsonWriter(bufferWriter);
+        using var writer = new Utf8JsonWriter(bufferWriter, _writerOptions);
         JsonSerializer.Serialize(writer, message, _jsonOptions);
         writer.Flush();
 
@@ -121,7 +124,7 @@ public class JsonMessageSerializer(
         if (data.IsEmpty) return default!;
 
         EnsureMessageSize(data.Length);
-        var reader = new Utf8JsonReader(data);
+        var reader = new Utf8JsonReader(data, _readerOptions);
         return JsonSerializer.Deserialize<T>(ref reader, _jsonOptions)!;
     }
     /// <summary>
@@ -133,60 +136,44 @@ public class JsonMessageSerializer(
         if (data.IsEmpty) return null;
 
         EnsureMessageSize(data.Length);
-        var reader = new Utf8JsonReader(data);
+        var reader = new Utf8JsonReader(data, _readerOptions);
         return JsonSerializer.Deserialize(ref reader, messageType, _jsonOptions);
     }
     /// <summary>
     /// Executes deserialize async.
     /// </summary>
 
-    public ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
+    public async ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
     {
         if (data == null || data.Length == 0)
         {
-            return new ValueTask<T>(default(T)!);
+            return default!;
         }
 
-        if (!_options.EnableCompression)
+        if (_options.EnableCompression)
         {
-            EnsureMessageSize(data.Length);
-            return new ValueTask<T>(Deserialize<T>(data));
+            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
-        return DeserializeCompressedAsync<T>(data, cancellationToken);
+        return Deserialize<T>(data);
     }
     /// <summary>
     /// Executes deserialize async.
     /// </summary>
 
-    public ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
+    public async ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
     {
         if (data == null || data.Length == 0)
         {
-            return new ValueTask<object?>((object?)null);
+            return null;
         }
 
-        if (!_options.EnableCompression)
+        if (_options.EnableCompression)
         {
-            EnsureMessageSize(data.Length);
-            return new ValueTask<object?>(Deserialize(data, messageType));
+            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
-        return DeserializeCompressedAsync(data, messageType, cancellationToken);
-    }
-
-    private async ValueTask<T> DeserializeCompressedAsync<T>(byte[] data, CancellationToken cancellationToken) where T : class
-    {
-        var decompressed = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
-        EnsureMessageSize(decompressed.Length);
-        return Deserialize<T>(decompressed);
-    }
-
-    private async ValueTask<object?> DeserializeCompressedAsync(byte[] data, Type messageType, CancellationToken cancellationToken)
-    {
-        var decompressed = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
-        EnsureMessageSize(decompressed.Length);
-        return Deserialize(decompressed, messageType);
+        return Deserialize(data, messageType);
     }
 
     private void EnsureMessageSize(int length)
@@ -196,6 +183,34 @@ public class JsonMessageSerializer(
             throw new InvalidOperationException($"Message size ({length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
         }
     }
+
+    private static JsonWriterOptions CreateWriterOptions(JsonSerializerOptions? options)
+    {
+        var writerOptions = new JsonWriterOptions
+        {
+            Indented = options?.WriteIndented ?? false,
+            Encoder = options?.Encoder,
+            MaxDepth = options is null ? DefaultMaxDepth : options.MaxDepth
+        };
+
+#if NET9_0_OR_GREATER
+        if (options is not null)
+        {
+            writerOptions.IndentCharacter = options.IndentCharacter;
+            writerOptions.IndentSize = options.IndentSize;
+            writerOptions.NewLine = options.NewLine;
+        }
+#endif
+
+        return writerOptions;
+    }
+
+    private static JsonReaderOptions CreateReaderOptions(JsonSerializerOptions? options) => new()
+    {
+        AllowTrailingCommas = options?.AllowTrailingCommas ?? false,
+        CommentHandling = options?.ReadCommentHandling ?? JsonCommentHandling.Disallow,
+        MaxDepth = options is null ? DefaultMaxDepth : options.MaxDepth
+    };
 
     private static JsonSerializerOptions CreateDefaultOptions()
     {
@@ -210,7 +225,7 @@ public class JsonMessageSerializer(
                 new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)
             },
             ReferenceHandler = ReferenceHandler.IgnoreCycles,
-            MaxDepth = 32
+            MaxDepth = DefaultMaxDepth
         };
     }
 }

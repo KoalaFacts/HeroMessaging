@@ -142,7 +142,7 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
         }
     }
     /// <summary>
@@ -162,7 +162,7 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
         }
     }
 
@@ -331,7 +331,7 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
         }
     }
     /// <summary>
@@ -351,7 +351,7 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
         }
     }
 
