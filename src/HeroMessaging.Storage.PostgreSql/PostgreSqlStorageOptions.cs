@@ -1,3 +1,5 @@
+using HeroMessaging.Abstractions.Storage;
+
 namespace HeroMessaging.Storage.PostgreSql;
 
 /// <summary>
@@ -5,6 +7,12 @@ namespace HeroMessaging.Storage.PostgreSql;
 /// </summary>
 public class PostgreSqlStorageOptions
 {
+    /// <summary>
+    /// Optional resolver for mapping persisted message type names to CLR types.
+    /// Supply a <see cref="RegisteredMessageTypeResolver"/> for trim-safe and NativeAOT deserialization.
+    /// </summary>
+    public IMessageTypeResolver? MessageTypeResolver { get; set; }
+
     /// <summary>
     /// Connection string to PostgreSQL database
     /// </summary>

@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using HeroMessaging.Abstractions.Storage;
 
 namespace HeroMessaging.Storage.SqlServer;
 
@@ -15,6 +16,12 @@ public partial class SqlServerStorageOptions
     private static readonly Regex SqlIdentifierRegexInstance = new(@"^[a-zA-Z_][a-zA-Z0-9_]*$", RegexOptions.Compiled);
     private static Regex SqlIdentifierRegex() => SqlIdentifierRegexInstance;
 #endif
+    /// <summary>
+    /// Optional resolver for mapping persisted message type names to CLR types.
+    /// Supply a <see cref="RegisteredMessageTypeResolver"/> for trim-safe and NativeAOT deserialization.
+    /// </summary>
+    public IMessageTypeResolver? MessageTypeResolver { get; set; }
+
     /// <summary>
     /// Connection string to SQL Server database
     /// </summary>

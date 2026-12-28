@@ -36,8 +36,8 @@ public static class ExtensionsToIHeroMessagingBuilderForSqlServer
         var services = builder.Services;
 
         services.AddSingleton(options);
-        services.AddSingleton<IMessageStorage>(sp => new SqlServerMessageStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
-        services.AddSingleton<IOutboxStorage>(sp => new SqlServerOutboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
+        services.AddSingleton<IMessageStorage>(sp => new SqlServerMessageStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), sp.GetService<IMessageTypeResolver>()));
+        services.AddSingleton<IOutboxStorage>(sp => new SqlServerOutboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), sp.GetService<IMessageTypeResolver>()));
         services.AddSingleton<IDeadLetterQueue>(sp => new SqlServerDeadLetterQueue(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
 
         return builder;
@@ -65,7 +65,7 @@ public static class ExtensionsToIHeroMessagingBuilderForSqlServer
         SqlServerCompat.ThrowIfNull(builder);
         SqlServerCompat.ThrowIfNull(options);
         var services = builder.Services;
-        services.AddSingleton<IMessageStorage>(sp => new SqlServerMessageStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
+        services.AddSingleton<IMessageStorage>(sp => new SqlServerMessageStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), sp.GetService<IMessageTypeResolver>()));
         return builder;
     }
 
@@ -77,7 +77,7 @@ public static class ExtensionsToIHeroMessagingBuilderForSqlServer
         SqlServerCompat.ThrowIfNull(builder);
         SqlServerCompat.ThrowIfNull(options);
         var services = builder.Services;
-        services.AddSingleton<IOutboxStorage>(sp => new SqlServerOutboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
+        services.AddSingleton<IOutboxStorage>(sp => new SqlServerOutboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), sp.GetService<IMessageTypeResolver>()));
         return builder;
     }
 

@@ -31,9 +31,9 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
         var services = builder.Services;
 
         services.AddSingleton(options);
-        services.AddSingleton<IMessageStorage>(sp => new PostgreSqlMessageStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
-        services.AddSingleton<IOutboxStorage>(sp => new PostgreSqlOutboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
-        services.AddSingleton<IInboxStorage>(sp => new PostgreSqlInboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
+        services.AddSingleton<IMessageStorage>(sp => new PostgreSqlMessageStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), sp.GetService<IMessageTypeResolver>()));
+        services.AddSingleton<IOutboxStorage>(sp => new PostgreSqlOutboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), null, null, null, sp.GetService<IMessageTypeResolver>()));
+        services.AddSingleton<IInboxStorage>(sp => new PostgreSqlInboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), null, null, null, sp.GetService<IMessageTypeResolver>()));
         services.AddSingleton<IDeadLetterQueue>(sp => new PostgreSqlDeadLetterQueue(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
 
         return builder;
@@ -55,7 +55,7 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
     public static IHeroMessagingBuilder UsePostgreSqlMessageStorage(this IHeroMessagingBuilder builder, PostgreSqlStorageOptions options)
     {
         var services = builder.Services;
-        services.AddSingleton<IMessageStorage>(sp => new PostgreSqlMessageStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
+        services.AddSingleton<IMessageStorage>(sp => new PostgreSqlMessageStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), sp.GetService<IMessageTypeResolver>()));
         return builder;
     }
 
@@ -65,7 +65,7 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
     public static IHeroMessagingBuilder UsePostgreSqlOutbox(this IHeroMessagingBuilder builder, PostgreSqlStorageOptions options)
     {
         var services = builder.Services;
-        services.AddSingleton<IOutboxStorage>(sp => new PostgreSqlOutboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
+        services.AddSingleton<IOutboxStorage>(sp => new PostgreSqlOutboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), null, null, null, sp.GetService<IMessageTypeResolver>()));
         return builder;
     }
 
@@ -74,7 +74,7 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
     /// </summary>
     public static IHeroMessagingBuilder UsePostgreSqlInbox(this IHeroMessagingBuilder builder, PostgreSqlStorageOptions options)
     {
-        builder.Services.AddSingleton<IInboxStorage>(sp => new PostgreSqlInboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
+        builder.Services.AddSingleton<IInboxStorage>(sp => new PostgreSqlInboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), null, null, null, sp.GetService<IMessageTypeResolver>()));
         return builder;
     }
 

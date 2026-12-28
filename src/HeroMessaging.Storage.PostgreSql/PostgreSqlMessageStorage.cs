@@ -26,6 +26,7 @@ public class PostgreSqlMessageStorage : IMessageStorage
     private readonly TimeProvider _timeProvider;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly IJsonSerializer _jsonSerializer;
+    private readonly IMessageTypeResolver _typeResolver;
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private bool _initialized;
 
@@ -49,12 +50,18 @@ public class PostgreSqlMessageStorage : IMessageStorage
     /// </summary>
 
     public PostgreSqlMessageStorage(PostgreSqlStorageOptions options, TimeProvider timeProvider, IJsonSerializer jsonSerializer)
+        : this(options, timeProvider, jsonSerializer, typeResolver: null)
+    {
+    }
+
+    internal PostgreSqlMessageStorage(PostgreSqlStorageOptions options, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver? typeResolver)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _connectionString = options.ConnectionString ?? throw new ArgumentNullException(nameof(options), "ConnectionString cannot be null");
         _tableName = _options.GetFullTableName(_options.MessagesTableName);
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = options.MessageTypeResolver ?? typeResolver ?? DefaultMessageTypeResolver.Instance;
 
         _jsonOptions = new JsonSerializerOptions
         {
@@ -73,6 +80,7 @@ public class PostgreSqlMessageStorage : IMessageStorage
         _connectionString = connection.ConnectionString ?? string.Empty;
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = DefaultMessageTypeResolver.Instance;
 
         // Use default options when using shared connection
         _options = new PostgreSqlStorageOptions { ConnectionString = connection.ConnectionString! };
@@ -593,7 +601,7 @@ public class PostgreSqlMessageStorage : IMessageStorage
                 var messageTypeName = reader.GetString(1);
 
                 // Deserialize using the concrete type stored in the database
-                var messageType = Type.GetType(messageTypeName) ?? throw new InvalidOperationException($"Unable to resolve message type: {messageTypeName}");
+                var messageType = _typeResolver.Resolve(messageTypeName) ?? throw new InvalidOperationException($"Unable to resolve message type: {messageTypeName}");
                 var message = _jsonSerializer.DeserializeFromString(payload, messageType, _jsonOptions);
                 return message as IMessage;
             }
@@ -676,7 +684,7 @@ public class PostgreSqlMessageStorage : IMessageStorage
             var messageTypeName = reader.GetString(1);
 
             // Deserialize using the concrete type stored in the database
-            var messageType = Type.GetType(messageTypeName) ?? throw new InvalidOperationException($"Unable to resolve message type: {messageTypeName}");
+            var messageType = _typeResolver.Resolve(messageTypeName) ?? throw new InvalidOperationException($"Unable to resolve message type: {messageTypeName}");
             var message = _jsonSerializer.DeserializeFromString(payload, messageType, _jsonOptions);
             if (message is IMessage imessage)
             {
