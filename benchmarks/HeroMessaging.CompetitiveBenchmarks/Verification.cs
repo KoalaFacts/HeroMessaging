@@ -12,7 +12,7 @@ internal static class Verification
 
         // Observe both attempts even if one fails, without hiding arbitrary exceptions
         // behind a catch-all clause. This path runs only during harness verification.
-        var attempts = new[] { "hero", "masstransit" }
+        var attempts = new[] { "hero", "masstransit", "wolverine" }
             .Select(name => (Name: name, VerificationTask: VerifyProviderAsync(name, negativeControl)))
             .ToArray();
 
@@ -35,8 +35,8 @@ internal static class Verification
 
     private static async Task VerifyProviderAsync(string name, string negativeControl)
     {
-        await using var harness = ProviderHarness.Create(name);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        await using var harness = await ProviderHarness.CreateAsync(name, timeout.Token).ConfigureAwait(false);
         if (negativeControl == "missing-handler")
             await harness.SendUnhandledAsync(timeout.Token).ConfigureAwait(false);
 

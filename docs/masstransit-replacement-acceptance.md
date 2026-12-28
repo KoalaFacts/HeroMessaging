@@ -88,7 +88,9 @@ Use an uninstrumented batch for throughput/CPU/allocation and a separate timesta
 
 ### First reproducible comparator
 
-See [`benchmarks/HeroMessaging.CompetitiveBenchmarks`](../benchmarks/HeroMessaging.CompetitiveBenchmarks/README.md). It pins MassTransit **8.5.12**, uses its scoped mediator, and measures P01 only. This is an explicitly versioned 8.x baseline. Current MassTransit 9.x requires its applicable license and a separately recorded comparison; 8.x results must not be relabeled as 9.x results.
+See [`benchmarks/HeroMessaging.CompetitiveBenchmarks`](../benchmarks/HeroMessaging.CompetitiveBenchmarks/README.md). It compares HeroMessaging against **MassTransit 8.5.12** (Apache-2.0, scoped mediator) and **Wolverine** (`WolverineFx`, MIT: **7.4.3** on `net10.0`, **5.41.1** on `net8.0`/`net9.0`, `IMessageBus.InvokeAsync`), measuring P01 only.
+
+The public MassTransit baseline intentionally stays on **8.5.12** rather than **v9** for three reasons: (1) MassTransit v9 moved to a commercial source-available license requiring a runtime license key (`MT_LICENSE` / `MT_LICENSE_PATH` / `SetLicense`) on every machine and CI runner, which would break zero-configuration open-source reproducibility; (2) HeroMessaging will not bypass licensing checks; and (3) commercial EULAs may restrict unauthorized public competitive benchmarking, so v8 results are never relabeled as v9. A v9 comparison requires a valid license whose terms permit benchmarking and a separately recorded result. MIT-licensed **Wolverine** provides a current, actively maintained open-source .NET comparator alongside the MassTransit 8.x baseline.
 
 The initial comparator has a verification mode, a managed-allocation microbenchmark, and a single-provider resource smoke mode. Its existence is not evidence that HeroMessaging is faster. Completed competitive results remain **open** until the evidence rules above are met.
 

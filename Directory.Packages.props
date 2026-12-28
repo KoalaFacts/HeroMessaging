@@ -16,7 +16,11 @@
     <!-- Roslyn host compatibility across .NET 8/9/10/11 SDKs (5.13.0 pulls System.Collections.Immutable 11.0 -> MSB3277 on net10.0). -->
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.9.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.9.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="5.9.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.9.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.Scripting.Common" Version="5.9.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.VisualBasic" Version="5.9.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.VisualBasic.Workspaces" Version="5.9.0" />
     <PackageVersion Include="Microsoft.CSharp" Version="4.7.0" />
     <PackageVersion Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
@@ -56,6 +60,9 @@
     <PackageVersion Include="System.Text.Json" Version="11.0.1" />
     <PackageVersion Include="System.Threading.Channels" Version="11.0.1" />
     <PackageVersion Include="System.Threading.Tasks.Dataflow" Version="11.0.1" />
+    <!-- MIT-licensed comparator for benchmarks/HeroMessaging.CompetitiveBenchmarks only. -->
+    <PackageVersion Include="WolverineFx" Version="7.4.3" />
+    <PackageVersion Include="WolverineFx.RuntimeCompilation" Version="7.4.3" />
   </ItemGroup>
 
   <!-- Latest .NET 10 / 7.x / 1.20.x patched packages for net8.0, net9.0, and netstandard2.x -->
@@ -83,6 +90,8 @@
     <PackageVersion Include="System.Text.Json" Version="10.0.16" />
     <PackageVersion Include="System.Threading.Channels" Version="10.0.16" />
     <PackageVersion Include="System.Threading.Tasks.Dataflow" Version="10.0.16" />
+    <!-- MIT-licensed comparator for benchmarks/HeroMessaging.CompetitiveBenchmarks only (supports net8.0/net9.0). -->
+    <PackageVersion Include="WolverineFx" Version="5.41.1" />
   </ItemGroup>
 
   <!-- System.Collections.Immutable: match net10.0 inbox (10.0.x) and keep netstandard2.0 generators compatible; 11.0.1 on net11.0. -->
