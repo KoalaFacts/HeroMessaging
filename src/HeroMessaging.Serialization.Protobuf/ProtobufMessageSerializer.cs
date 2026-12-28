@@ -81,7 +81,8 @@ public class ProtobufMessageSerializer(
 {
     private readonly SerializationOptions _options = options ?? new SerializationOptions();
     private readonly RuntimeTypeModel _typeModel = typeModel ?? CreateDefaultTypeModel();
-    private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider();
+    private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider(
+        options is { MaxMessageSize: > 0 } ? options.MaxMessageSize : GZipCompressionProvider.DefaultMaxDecompressedSize);
 
     private static RuntimeTypeModel CreateDefaultTypeModel()
     {
@@ -141,6 +142,7 @@ public class ProtobufMessageSerializer(
             data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
+        EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data);
         var result = _typeModel.Deserialize<T>(stream);
         return result!;
@@ -161,6 +163,7 @@ public class ProtobufMessageSerializer(
             data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
+        EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data);
         var result = _typeModel.Deserialize(stream, null, messageType);
         return result;
@@ -224,6 +227,7 @@ public class ProtobufMessageSerializer(
     {
         if (data.IsEmpty) return default!;
 
+        EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data.ToArray());
         return _typeModel.Deserialize<T>(stream)!;
     }
@@ -235,8 +239,17 @@ public class ProtobufMessageSerializer(
     {
         if (data.IsEmpty) return null;
 
+        EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data.ToArray());
         return _typeModel.Deserialize(stream, null, messageType);
+    }
+
+    private void EnsureMessageSize(int length)
+    {
+        if (_options.MaxMessageSize > 0 && length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Message size ({length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
     }
 }
 
@@ -253,7 +266,8 @@ public class TypedProtobufMessageSerializer(
 {
     private readonly SerializationOptions _options = options ?? new SerializationOptions();
     private readonly RuntimeTypeModel _typeModel = typeModel ?? CreateDefaultTypeModel();
-    private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider();
+    private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider(
+        options is { MaxMessageSize: > 0 } ? options.MaxMessageSize : GZipCompressionProvider.DefaultMaxDecompressedSize);
     private readonly ProtobufTypeRegistry _typeRegistry = typeRegistry ?? ProtobufTypeRegistry.CreateDefault();
     /// <summary>
     /// Executes create default type model.
@@ -327,6 +341,7 @@ public class TypedProtobufMessageSerializer(
             data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
+        EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data);
 
         if (_options.IncludeTypeInformation)
@@ -354,6 +369,7 @@ public class TypedProtobufMessageSerializer(
             data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
+        EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data);
 
         if (_options.IncludeTypeInformation)
@@ -437,6 +453,7 @@ public class TypedProtobufMessageSerializer(
     {
         if (data.IsEmpty) return default!;
 
+        EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data.ToArray());
 
         if (_options.IncludeTypeInformation)
@@ -454,6 +471,7 @@ public class TypedProtobufMessageSerializer(
     {
         if (data.IsEmpty) return null;
 
+        EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data.ToArray());
 
         if (_options.IncludeTypeInformation)
@@ -469,5 +487,13 @@ public class TypedProtobufMessageSerializer(
         }
 
         return _typeModel.DeserializeWithLengthPrefix(stream, null, messageType, PrefixStyle.Base128, 0);
+    }
+
+    private void EnsureMessageSize(int length)
+    {
+        if (_options.MaxMessageSize > 0 && length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Message size ({length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
     }
 }

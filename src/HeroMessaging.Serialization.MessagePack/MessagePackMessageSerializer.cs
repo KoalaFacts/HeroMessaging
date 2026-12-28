@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.IO.Compression;
 using HeroMessaging.Abstractions.Serialization;
 using HeroMessaging.Internal;
 using MessagePack;
@@ -14,6 +13,8 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
 {
     private readonly SerializationOptions _options = options ?? new SerializationOptions();
     private readonly MessagePackSerializerOptions _messagePackOptions = messagePackOptions ?? CreateDefaultOptions();
+    private readonly GZipCompressionProvider _compressionProvider = new(
+        options is { MaxMessageSize: > 0 } ? options.MaxMessageSize : GZipCompressionProvider.DefaultMaxDecompressedSize);
 
     ///<inheritdoc/>
     public string ContentType => "application/x-msgpack";
@@ -37,7 +38,7 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
 
         if (_options.EnableCompression)
         {
-            data = await CompressAsync(data, cancellationToken);
+            data = await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
         }
 
         return data;
@@ -53,9 +54,10 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
 
         if (_options.EnableCompression)
         {
-            data = await DecompressAsync(data, cancellationToken);
+            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
+        EnsureMessageSize(data.Length);
         var result = MessagePackSerializer.Deserialize<T>(data, _messagePackOptions, cancellationToken);
         return result!;
     }
@@ -70,9 +72,10 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
 
         if (_options.EnableCompression)
         {
-            data = await DecompressAsync(data, cancellationToken);
+            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
+        EnsureMessageSize(data.Length);
         var result = MessagePackSerializer.Deserialize(messageType, data, _messagePackOptions, cancellationToken);
         return result;
     }
@@ -130,8 +133,17 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
     {
         if (data.IsEmpty) return default!;
 
-        var memory = new ReadOnlyMemory<byte>(data.ToArray());
-        return MessagePackSerializer.Deserialize<T>(memory, _messagePackOptions)!;
+        EnsureMessageSize(data.Length);
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+        try
+        {
+            data.CopyTo(rented);
+            return MessagePackSerializer.Deserialize<T>(new ReadOnlyMemory<byte>(rented, 0, data.Length), _messagePackOptions)!;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
     /// <summary>
     /// Executes deserialize.
@@ -141,8 +153,25 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
     {
         if (data.IsEmpty) return null;
 
-        var memory = new ReadOnlyMemory<byte>(data.ToArray());
-        return MessagePackSerializer.Deserialize(messageType, memory, _messagePackOptions);
+        EnsureMessageSize(data.Length);
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+        try
+        {
+            data.CopyTo(rented);
+            return MessagePackSerializer.Deserialize(messageType, new ReadOnlyMemory<byte>(rented, 0, data.Length), _messagePackOptions);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private void EnsureMessageSize(int length)
+    {
+        if (_options.MaxMessageSize > 0 && length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Message size ({length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
     }
 
     private static MessagePackSerializerOptions CreateDefaultOptions()
@@ -151,41 +180,6 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
             .WithResolver(ContractlessStandardResolver.Instance)
             .WithCompression(MessagePackCompression.Lz4BlockArray)
             .WithSecurity(MessagePackSecurity.UntrustedData);
-    }
-
-    private async ValueTask<byte[]> CompressAsync(byte[] data, CancellationToken cancellationToken)
-    {
-        using var output = new MemoryStream();
-
-        var compressionLevel = _options.CompressionLevel switch
-        {
-            Abstractions.Configuration.CompressionLevel.None => CompressionLevel.NoCompression,
-            Abstractions.Configuration.CompressionLevel.Fastest => CompressionLevel.Fastest,
-            Abstractions.Configuration.CompressionLevel.Optimal => CompressionLevel.Optimal,
-            Abstractions.Configuration.CompressionLevel.Maximum => CompressionLevel.Optimal,
-            _ => CompressionLevel.Optimal
-        };
-
-        using (var gzip = new GZipStream(output, compressionLevel))
-        {
-            await gzip.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
-        }
-
-        return output.ToArray();
-    }
-
-    private async ValueTask<byte[]> DecompressAsync(byte[] data, CancellationToken cancellationToken)
-    {
-        using var input = new MemoryStream(data);
-        using var output = new MemoryStream();
-        using var gzip = new GZipStream(input, CompressionMode.Decompress);
-
-#if NETSTANDARD2_0
-        await gzip.CopyToAsync(output, 81920, cancellationToken).ConfigureAwait(false);
-#else
-        await gzip.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
-#endif
-        return output.ToArray();
     }
 }
 
@@ -199,6 +193,8 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
     /// Represents message pack options.
     /// </summary>
     private readonly MessagePackSerializerOptions _messagePackOptions = messagePackOptions ?? CreateDefaultOptions();
+    private readonly GZipCompressionProvider _compressionProvider = new(
+        options is { MaxMessageSize: > 0 } ? options.MaxMessageSize : GZipCompressionProvider.DefaultMaxDecompressedSize);
     /// <summary>
     /// Gets content type.
     /// </summary>
@@ -227,7 +223,7 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
 
         if (_options.EnableCompression)
         {
-            data = await CompressAsync(data, cancellationToken);
+            data = await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
         }
 
         return data;
@@ -245,9 +241,10 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
 
         if (_options.EnableCompression)
         {
-            data = await DecompressAsync(data, cancellationToken);
+            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
+        EnsureMessageSize(data.Length);
         var result = MessagePackSerializer.Deserialize<T>(data, _messagePackOptions, cancellationToken);
         return result!;
     }
@@ -264,9 +261,10 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
 
         if (_options.EnableCompression)
         {
-            data = await DecompressAsync(data, cancellationToken);
+            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
+        EnsureMessageSize(data.Length);
         var result = MessagePackSerializer.Deserialize(messageType, data, _messagePackOptions, cancellationToken);
         return result;
     }
@@ -324,8 +322,17 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
     {
         if (data.IsEmpty) return default!;
 
-        var memory = new ReadOnlyMemory<byte>(data.ToArray());
-        return MessagePackSerializer.Deserialize<T>(memory, _messagePackOptions)!;
+        EnsureMessageSize(data.Length);
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+        try
+        {
+            data.CopyTo(rented);
+            return MessagePackSerializer.Deserialize<T>(new ReadOnlyMemory<byte>(rented, 0, data.Length), _messagePackOptions)!;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
     }
     /// <summary>
     /// Executes deserialize.
@@ -335,8 +342,25 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
     {
         if (data.IsEmpty) return null;
 
-        var memory = new ReadOnlyMemory<byte>(data.ToArray());
-        return MessagePackSerializer.Deserialize(messageType, memory, _messagePackOptions);
+        EnsureMessageSize(data.Length);
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+        try
+        {
+            data.CopyTo(rented);
+            return MessagePackSerializer.Deserialize(messageType, new ReadOnlyMemory<byte>(rented, 0, data.Length), _messagePackOptions);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private void EnsureMessageSize(int length)
+    {
+        if (_options.MaxMessageSize > 0 && length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Message size ({length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
     }
 
     private static MessagePackSerializerOptions CreateDefaultOptions()
@@ -346,40 +370,5 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
             .WithResolver(StandardResolver.Instance)
             .WithCompression(MessagePackCompression.Lz4BlockArray)
             .WithSecurity(MessagePackSecurity.UntrustedData);
-    }
-
-    private async ValueTask<byte[]> CompressAsync(byte[] data, CancellationToken cancellationToken)
-    {
-        using var output = new MemoryStream();
-
-        var compressionLevel = _options.CompressionLevel switch
-        {
-            Abstractions.Configuration.CompressionLevel.None => CompressionLevel.NoCompression,
-            Abstractions.Configuration.CompressionLevel.Fastest => CompressionLevel.Fastest,
-            Abstractions.Configuration.CompressionLevel.Optimal => CompressionLevel.Optimal,
-            Abstractions.Configuration.CompressionLevel.Maximum => CompressionLevel.Optimal,
-            _ => CompressionLevel.Optimal
-        };
-
-        using (var gzip = new GZipStream(output, compressionLevel))
-        {
-            await gzip.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
-        }
-
-        return output.ToArray();
-    }
-
-    private async ValueTask<byte[]> DecompressAsync(byte[] data, CancellationToken cancellationToken)
-    {
-        using var input = new MemoryStream(data);
-        using var output = new MemoryStream();
-        using var gzip = new GZipStream(input, CompressionMode.Decompress);
-
-#if NETSTANDARD2_0
-        await gzip.CopyToAsync(output, 81920, cancellationToken).ConfigureAwait(false);
-#else
-        await gzip.CopyToAsync(output, cancellationToken).ConfigureAwait(false);
-#endif
-        return output.ToArray();
     }
 }

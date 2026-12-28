@@ -70,6 +70,16 @@ internal static class CryptoCompat
 #endif
     }
 
+    public static byte[] ComputeHmacSha256(byte[] key, byte[] data)
+    {
+#if NET5_0_OR_GREATER
+        return HMACSHA256.HashData(key, data);
+#else
+        using var hmac = new HMACSHA256(key);
+        return hmac.ComputeHash(data);
+#endif
+    }
+
     public static bool TryComputeHmacSha256(byte[] key, ReadOnlySpan<byte> data, Span<byte> destination, out int bytesWritten)
     {
 #if NETSTANDARD2_0
@@ -84,6 +94,8 @@ internal static class CryptoCompat
         hash.CopyTo(destination);
         bytesWritten = hash.Length;
         return true;
+#elif NET5_0_OR_GREATER
+        return HMACSHA256.TryHashData(key, data, destination, out bytesWritten);
 #else
         using var hmac = new HMACSHA256(key);
         return hmac.TryComputeHash(data, destination, out bytesWritten);

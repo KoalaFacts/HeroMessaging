@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HeroMessaging.Abstractions.Serialization;
@@ -17,7 +16,8 @@ public class JsonMessageSerializer(
 {
     private readonly SerializationOptions _options = options ?? new SerializationOptions();
     private readonly JsonSerializerOptions _jsonOptions = jsonOptions ?? CreateDefaultOptions();
-    private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider();
+    private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider(
+        options is { MaxMessageSize: > 0 } ? options.MaxMessageSize : GZipCompressionProvider.DefaultMaxDecompressedSize);
     /// <summary>
     /// Gets content type.
     /// </summary>
@@ -36,12 +36,20 @@ public class JsonMessageSerializer(
             return [];
         }
 
-        var json = JsonSerializer.Serialize(message, _jsonOptions);
-        var data = Encoding.UTF8.GetBytes(json);
-
-        if (_options.MaxMessageSize > 0 && data.Length > _options.MaxMessageSize)
+        byte[] data;
+        using (var bufferWriter = new PooledByteBufferWriter())
         {
-            throw new InvalidOperationException($"Serialized message size ({data.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+            using (var writer = new Utf8JsonWriter(bufferWriter))
+            {
+                JsonSerializer.Serialize(writer, message, _jsonOptions);
+            }
+
+            if (_options.MaxMessageSize > 0 && bufferWriter.WrittenCount > _options.MaxMessageSize)
+            {
+                throw new InvalidOperationException($"Serialized message size ({bufferWriter.WrittenCount} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+            }
+
+            data = bufferWriter.WrittenSpan.ToArray();
         }
 
         if (_options.EnableCompression)
@@ -65,6 +73,16 @@ public class JsonMessageSerializer(
         writer.Flush();
 
         var written = bufferWriter.WrittenSpan;
+        if (_options.MaxMessageSize > 0 && written.Length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Serialized message size ({written.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
+
+        if (written.Length > destination.Length)
+        {
+            throw new ArgumentException($"Destination buffer too small. Required: {written.Length}, Available: {destination.Length}");
+        }
+
         written.CopyTo(destination);
         return written.Length;
     }
@@ -102,6 +120,7 @@ public class JsonMessageSerializer(
     {
         if (data.IsEmpty) return default!;
 
+        EnsureMessageSize(data.Length);
         var reader = new Utf8JsonReader(data);
         return JsonSerializer.Deserialize<T>(ref reader, _jsonOptions)!;
     }
@@ -113,6 +132,7 @@ public class JsonMessageSerializer(
     {
         if (data.IsEmpty) return null;
 
+        EnsureMessageSize(data.Length);
         var reader = new Utf8JsonReader(data);
         return JsonSerializer.Deserialize(ref reader, messageType, _jsonOptions);
     }
@@ -120,41 +140,61 @@ public class JsonMessageSerializer(
     /// Executes deserialize async.
     /// </summary>
 
-    public async ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
+    public ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
     {
         if (data == null || data.Length == 0)
         {
-            return default!;
+            return new ValueTask<T>(default(T)!);
         }
 
-        if (_options.EnableCompression)
+        if (!_options.EnableCompression)
         {
-            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+            EnsureMessageSize(data.Length);
+            return new ValueTask<T>(Deserialize<T>(data));
         }
 
-        var json = Encoding.UTF8.GetString(data);
-        var result = JsonSerializer.Deserialize<T>(json, _jsonOptions);
-        return result!;
+        return DeserializeCompressedAsync<T>(data, cancellationToken);
     }
     /// <summary>
     /// Executes deserialize async.
     /// </summary>
 
-    public async ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
+    public ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
     {
         if (data == null || data.Length == 0)
         {
-            return null;
+            return new ValueTask<object?>((object?)null);
         }
 
-        if (_options.EnableCompression)
+        if (!_options.EnableCompression)
         {
-            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+            EnsureMessageSize(data.Length);
+            return new ValueTask<object?>(Deserialize(data, messageType));
         }
 
-        var json = Encoding.UTF8.GetString(data);
-        var result = JsonSerializer.Deserialize(json, messageType, _jsonOptions);
-        return result;
+        return DeserializeCompressedAsync(data, messageType, cancellationToken);
+    }
+
+    private async ValueTask<T> DeserializeCompressedAsync<T>(byte[] data, CancellationToken cancellationToken) where T : class
+    {
+        var decompressed = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+        EnsureMessageSize(decompressed.Length);
+        return Deserialize<T>(decompressed);
+    }
+
+    private async ValueTask<object?> DeserializeCompressedAsync(byte[] data, Type messageType, CancellationToken cancellationToken)
+    {
+        var decompressed = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+        EnsureMessageSize(decompressed.Length);
+        return Deserialize(decompressed, messageType);
+    }
+
+    private void EnsureMessageSize(int length)
+    {
+        if (_options.MaxMessageSize > 0 && length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Message size ({length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
     }
 
     private static JsonSerializerOptions CreateDefaultOptions()
