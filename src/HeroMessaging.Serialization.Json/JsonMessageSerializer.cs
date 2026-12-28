@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using HeroMessaging.Abstractions.Serialization;
@@ -15,9 +14,13 @@ public class JsonMessageSerializer(
     JsonSerializerOptions? jsonOptions = null,
     ICompressionProvider? compressionProvider = null) : IMessageSerializer
 {
+    private const int DefaultMaxDepth = 32;
     private readonly SerializationOptions _options = options ?? new SerializationOptions();
     private readonly JsonSerializerOptions _jsonOptions = jsonOptions ?? CreateDefaultOptions();
-    private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider();
+    private readonly JsonWriterOptions _writerOptions = CreateWriterOptions(jsonOptions);
+    private readonly JsonReaderOptions _readerOptions = CreateReaderOptions(jsonOptions);
+    private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider(
+        options is { MaxMessageSize: > 0 } ? options.MaxMessageSize : GZipCompressionProvider.DefaultMaxDecompressedSize);
     /// <summary>
     /// Gets content type.
     /// </summary>
@@ -36,12 +39,20 @@ public class JsonMessageSerializer(
             return [];
         }
 
-        var json = JsonSerializer.Serialize(message, _jsonOptions);
-        var data = Encoding.UTF8.GetBytes(json);
-
-        if (_options.MaxMessageSize > 0 && data.Length > _options.MaxMessageSize)
+        byte[] data;
+        using (var bufferWriter = new PooledByteBufferWriter())
         {
-            throw new InvalidOperationException($"Serialized message size ({data.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+            using (var writer = new Utf8JsonWriter(bufferWriter, _writerOptions))
+            {
+                JsonSerializer.Serialize(writer, message, _jsonOptions);
+            }
+
+            if (_options.MaxMessageSize > 0 && bufferWriter.WrittenCount > _options.MaxMessageSize)
+            {
+                throw new InvalidOperationException($"Serialized message size ({bufferWriter.WrittenCount} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+            }
+
+            data = bufferWriter.WrittenSpan.ToArray();
         }
 
         if (_options.EnableCompression)
@@ -60,11 +71,21 @@ public class JsonMessageSerializer(
         if (message == null) return 0;
 
         using var bufferWriter = new PooledByteBufferWriter(destination.Length);
-        using var writer = new Utf8JsonWriter(bufferWriter);
+        using var writer = new Utf8JsonWriter(bufferWriter, _writerOptions);
         JsonSerializer.Serialize(writer, message, _jsonOptions);
         writer.Flush();
 
         var written = bufferWriter.WrittenSpan;
+        if (_options.MaxMessageSize > 0 && written.Length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Serialized message size ({written.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
+
+        if (written.Length > destination.Length)
+        {
+            throw new ArgumentException($"Destination buffer too small. Required: {written.Length}, Available: {destination.Length}");
+        }
+
         written.CopyTo(destination);
         return written.Length;
     }
@@ -102,7 +123,8 @@ public class JsonMessageSerializer(
     {
         if (data.IsEmpty) return default!;
 
-        var reader = new Utf8JsonReader(data);
+        EnsureMessageSize(data.Length);
+        var reader = new Utf8JsonReader(data, _readerOptions);
         return JsonSerializer.Deserialize<T>(ref reader, _jsonOptions)!;
     }
     /// <summary>
@@ -113,7 +135,8 @@ public class JsonMessageSerializer(
     {
         if (data.IsEmpty) return null;
 
-        var reader = new Utf8JsonReader(data);
+        EnsureMessageSize(data.Length);
+        var reader = new Utf8JsonReader(data, _readerOptions);
         return JsonSerializer.Deserialize(ref reader, messageType, _jsonOptions);
     }
     /// <summary>
@@ -132,9 +155,7 @@ public class JsonMessageSerializer(
             data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
-        var json = Encoding.UTF8.GetString(data);
-        var result = JsonSerializer.Deserialize<T>(json, _jsonOptions);
-        return result!;
+        return Deserialize<T>(data);
     }
     /// <summary>
     /// Executes deserialize async.
@@ -152,10 +173,44 @@ public class JsonMessageSerializer(
             data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         }
 
-        var json = Encoding.UTF8.GetString(data);
-        var result = JsonSerializer.Deserialize(json, messageType, _jsonOptions);
-        return result;
+        return Deserialize(data, messageType);
     }
+
+    private void EnsureMessageSize(int length)
+    {
+        if (_options.MaxMessageSize > 0 && length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Message size ({length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
+    }
+
+    private static JsonWriterOptions CreateWriterOptions(JsonSerializerOptions? options)
+    {
+        var writerOptions = new JsonWriterOptions
+        {
+            Indented = options?.WriteIndented ?? false,
+            Encoder = options?.Encoder,
+            MaxDepth = options is null ? DefaultMaxDepth : options.MaxDepth
+        };
+
+#if NET9_0_OR_GREATER
+        if (options is not null)
+        {
+            writerOptions.IndentCharacter = options.IndentCharacter;
+            writerOptions.IndentSize = options.IndentSize;
+            writerOptions.NewLine = options.NewLine;
+        }
+#endif
+
+        return writerOptions;
+    }
+
+    private static JsonReaderOptions CreateReaderOptions(JsonSerializerOptions? options) => new()
+    {
+        AllowTrailingCommas = options?.AllowTrailingCommas ?? false,
+        CommentHandling = options?.ReadCommentHandling ?? JsonCommentHandling.Disallow,
+        MaxDepth = options is null ? DefaultMaxDepth : options.MaxDepth
+    };
 
     private static JsonSerializerOptions CreateDefaultOptions()
     {
@@ -170,7 +225,7 @@ public class JsonMessageSerializer(
                 new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)
             },
             ReferenceHandler = ReferenceHandler.IgnoreCycles,
-            MaxDepth = 32
+            MaxDepth = DefaultMaxDepth
         };
     }
 }

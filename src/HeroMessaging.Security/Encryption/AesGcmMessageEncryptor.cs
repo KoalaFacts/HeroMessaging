@@ -82,10 +82,7 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
         {
             // Generate a random nonce (IV)
             var nonce = new byte[NonceSize];
-            using (var rng = RandomNumberGenerator.Create())
-            {
-                rng.GetBytes(nonce);
-            }
+            CryptoCompat.FillRandom(nonce);
 
             var ciphertext = new byte[plaintext.Length];
             var tag = new byte[TagSize];
@@ -122,8 +119,14 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
         if (encryptedData.Algorithm != Algorithm)
             throw new EncryptionException($"Unsupported algorithm: {encryptedData.Algorithm}. Expected: {Algorithm}");
 
+        if (encryptedData.InitializationVector == null || encryptedData.InitializationVector.Length != NonceSize)
+            throw new EncryptionException($"Invalid initialization vector length. Expected: {NonceSize} bytes");
+
         if (encryptedData.AuthenticationTag == null)
             throw new EncryptionException("Authentication tag is required for AES-GCM decryption");
+
+        if (encryptedData.AuthenticationTag.Length != TagSize)
+            throw new EncryptionException($"Invalid authentication tag length. Expected: {TagSize} bytes");
 
         try
         {

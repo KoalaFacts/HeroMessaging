@@ -78,8 +78,7 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
 
         try
         {
-            using var hmac = new HMACSHA256(_key);
-            var signatureBytes = hmac.ComputeHash(data);
+            var signatureBytes = CryptoCompat.ComputeHmacSha256(_key, data);
             var signature = new MessageSignature(
                 signatureBytes,
                 Algorithm,
@@ -113,10 +112,16 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
         if (signature.Algorithm != Algorithm)
             throw new SignatureVerificationException($"Unsupported algorithm: {signature.Algorithm}. Expected: {Algorithm}");
 
+        if (signature.SignatureBytes == null || signature.SignatureBytes.Length != HashSize)
+            return Task.FromResult(false);
+
         try
         {
-            using var hmac = new HMACSHA256(_key);
-            var expectedSignature = hmac.ComputeHash(data);
+            Span<byte> expectedSignature = stackalloc byte[HashSize];
+            if (!CryptoCompat.TryComputeHmacSha256(_key, data, expectedSignature, out _))
+            {
+                return Task.FromResult(false);
+            }
 
             // Use constant-time comparison to prevent timing attacks
             var isValid = CryptoCompat.FixedTimeEquals(expectedSignature, signature.SignatureBytes);
