@@ -1,6 +1,6 @@
 # HeroMessaging Development Guidelines for Claude Code
 
-Development guidelines for Claude Code and AI assistants. Last updated: 2026-12-26
+Development guidelines for Claude Code and AI assistants. Last updated: 2026-12-28
 
 ## Constitutional Principles
 1. **Code Quality & Maintainability**: SOLID principles, clear naming, low complexity
@@ -14,7 +14,7 @@ Before claiming a change works, use the `.claude/skills/verification-first` and 
 The scheduled development task follows `.claude/skills/advance-heromessaging` (goal, gate, work order, authority).
 
 ## Active Technologies
-- **Language**: C# 14 (`LangVersion` 14.0 in Directory.Build.props), .NET multi-target (net8.0, net9.0, net10.0, net11.0; benchmark projects stay on net8.0–net10.0 until BenchmarkDotNet supports .NET 11); the source generator targets netstandard2.0 with `LangVersion` latest
+- **Language**: C# 14 (`LangVersion` 14.0 in Directory.Build.props); library packages under `src/` multi-target `netstandard2.0;netstandard2.1;net8.0;net9.0;net10.0;net11.0` (the source generator targets `netstandard2.0` with `LangVersion` latest); test projects run on `net8.0–net11.0` (with runtime `netstandard2.0` assembly verification in `tests/HeroMessaging.NetStandardCompat.Tests`); benchmark projects stay on `net8.0–net10.0` until BenchmarkDotNet supports .NET 11
 - **Testing**: Xunit.v3, Microsoft.Testing.Platform (configured via `global.json`), BenchmarkDotNet, Coverlet, ReportGenerator
 - **Build**: MSBuild, `Directory.Build.props` for shared configuration, `Directory.Packages.props` for Central Package Management (`ManagePackageVersionsCentrally` + `CentralPackageTransitivePinningEnabled`)
 - **CI/CD**: GitHub Actions with cross-platform matrix testing
@@ -290,13 +290,16 @@ For durable storage, call `services.AddSqlServerIdempotencyStore(...)` or `servi
 See [ADR 0005: Idempotency Framework](docs/adr/0005-idempotency-framework.md) for comprehensive architecture decisions, trade-offs, and implementation plan.
 
 ## Recent Changes
-1. **R13 step 3b-2b (this PR)**: Completed R13 pipeline integration across `InboxProcessor` (`IIdempotencyPolicy` retry classification + ambient scope clearing) and direct transport consumers (`IdempotentMessageTransportDecorator`, capability-preserving `IConfirmedQueueTransport`/`IConfirmedPublishTransport` decoration, consumer-scoped keys, `InboxTransportSubscription` bypass) (2026-12-27)
-2. **Phase 3 RSI (PR #180, `8d307cf`)**: Added `HeroMessaging.RingBuffer` to `HeroMessaging.slnx`, locked `IdempotencyCommitScope` to eliminate the `TryDefer` vs `End`/`CompleteAsync` duplicate-write race, added `CentralPackageManagementTests` architecture guards, and synced docs/skills (2026-12-26)
-3. **R13 step 3b-2a (PR #179, `5370e62`)**: Per-handler `EventBus` transactions under `WithTransactions()`, commit-deferred idempotency success records, cross-`ActionBlock` scope isolation, and non-cacheable transaction-layer failure classification (2026-12-26)
-4. **C4 Central Package Management (PR #177, `37d1e7a`)**: `Directory.Packages.props` with `CentralPackageTransitivePinningEnabled=true` pinning `System.Text.Json`, `Microsoft.Bcl.Cryptography`, and `System.Security.Cryptography.Pkcs` to `10.0.16`, clearing all 125 `NU1903` warnings; enforced by `CentralPackageManagementTests` (2026-12-26)
-5. **.NET 11 GA & MTP Migration**: Upgraded SDK pin to `11.0.100`, multi-targeted `net8.0;net9.0;net10.0;net11.0` (`LangVersion 14.0`), and migrated tests to `Microsoft.Testing.Platform`
-6. **R13 steps 1–3b-1**: Idempotency wired into `EventBus` (PR #147), commands without response (PR #168), commands with response (PR #173), and queries (PR #174)
-7. **Cross-Platform CI & Quality Gates**: GitHub Actions matrix testing across Windows, Linux, macOS with 80% coverage threshold and In-Process Performance Comparison
+1. **Stabilization (PR #199)**: Deduplicated `PooledByteBufferWriter` into `src/Shared/PooledByteBufferWriter.cs` (linked into `HeroMessaging`, `Serialization.Json`, `Serialization.MessagePack`), added `tests/HeroMessaging.NetStandardCompat.Tests` verifying `netstandard2.0` `CompatibilityHelpers` and BouncyCastle `CryptoCompat` at runtime, and synced docs/ledgers (2026-12-28)
+2. **C6 CI decoupling (PR #198, `b1375c3`)**: Moved `macos-latest` into a dedicated `unit-tests-macos` job on nightly `schedule` and `workflow_dispatch` so macOS runner provisioning cancellations no longer fail `Quality Gates & Validation` or skip `In-Process Performance Comparison` on PRs (2026-12-28)
+3. **Storage AOT type resolution (PR #197, `df1deb6`)**: Added zero-alloc `IMessageTypeResolver`/`RegisteredMessageTypeResolver`, `DefaultMessageTypeResolver`, and enabled `IsAotCompatible=true` on `PostgreSql` and `SqlServer` storage (9/12 libraries) (2026-12-28)
+4. **netstandard2.0/2.1, AOT annotations & zero-alloc hot paths (PR #196, `61cb0be`)**: Added `netstandard2.0;netstandard2.1` TFMs across all shipped libraries, `IsAotCompatible=true` on 7/12 libraries with DI `DynamicallyAccessedMembers`, `QueryHandlerInvokerCache`, zero-alloc sync fast paths in `CommandProcessor`/`QueryProcessor`, and fixed-size `long[]` ring buffer in `ProcessorMetricsCollector` (2026-12-28)
+5. **Two-tier CPM dependency upgrade (PR #195, `53d2502`)**: Split `Directory.Packages.props` between `net10.0`/`net11.0` and `net8.0`/`net9.0`/`netstandard2.x`, plus `Npgsql` and `System.Collections.Immutable` TFM splits (2026-12-27)
+6. **R13 step 3b-2b (PR #181, `7dcbdc4`)**: Completed R13 pipeline integration across `InboxProcessor` (`IIdempotencyPolicy` retry classification + ambient scope clearing) and direct transport consumers (`IdempotentMessageTransportDecorator`, capability-preserving `IConfirmedQueueTransport`/`IConfirmedPublishTransport` decoration, consumer-scoped keys, `InboxTransportSubscription` bypass) (2026-12-27)
+7. **C5 CI matrix optimization (PR #182, `5274fa0`)**: Reduced macOS PR/push runner demand before full decoupling in C6 (2026-12-27)
+8. **Phase 3 RSI (PR #180, `8d307cf`)**: Added `HeroMessaging.RingBuffer` to `HeroMessaging.slnx`, locked `IdempotencyCommitScope` to eliminate the `TryDefer` vs `End`/`CompleteAsync` duplicate-write race, added `CentralPackageManagementTests` architecture guards, and synced docs/skills (2026-12-26)
+9. **R13 step 3b-2a (PR #179, `5370e62`)**: Per-handler `EventBus` transactions under `WithTransactions()`, commit-deferred idempotency success records, cross-`ActionBlock` scope isolation, and non-cacheable transaction-layer failure classification (2026-12-26)
+10. **C4 Central Package Management (PR #177, `37d1e7a`)**: `Directory.Packages.props` with `CentralPackageTransitivePinningEnabled=true` pinning `System.Text.Json`, `Microsoft.Bcl.Cryptography`, and `System.Security.Cryptography.Pkcs` to `10.0.16`, clearing all 125 `NU1903` warnings; enforced by `CentralPackageManagementTests` (2026-12-26)
 
 ## Plugin Development Guidelines
 - **Isolation**: Each plugin package must be independently buildable and testable

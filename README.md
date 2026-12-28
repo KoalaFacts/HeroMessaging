@@ -18,7 +18,7 @@ HeroMessaging aims to provide better performance, lower resource consumption, an
 - **Saga Orchestration**: Built-in state machine-based saga support with compensation
 - **CQRS & Event Sourcing**: First-class support for command/query separation and events
 - **Pluggable Architecture**: Extensible serialization, storage, and transport layers
-- **Multi-Framework Support**: .NET 8, 9, 10, and 11
+- **Multi-Framework Support**: .NET 8, 9, 10, and 11 (library packages also target .NET Standard 2.0 and 2.1, with runtime compatibility tests for netstandard2.0 paths)
 - **Tested Core**: Automated tests, coverage gate, and cross-platform CI
 
 ### Core Capabilities
