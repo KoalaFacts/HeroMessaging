@@ -52,11 +52,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         framework: [net8.0, net9.0, net10.0, net11.0]
-        # Full 4-TFM coverage always runs on ubuntu-latest and windows-latest.
-        # On pull_request/push/workflow_dispatch, macos-latest runs net11.0 only to cut
-        # macOS runner demand by 75% during org-wide/platform capacity limits (C5);
-        # nightly schedule runs all 4 TFMs on macos-latest.
-        include: ${{ fromJson(github.event_name == 'schedule' && '[{"os":"macos-latest","framework":"net8.0"},{"os":"macos-latest","framework":"net9.0"},{"os":"macos-latest","framework":"net10.0"},{"os":"macos-latest","framework":"net11.0"}]' || '[{"os":"macos-latest","framework":"net11.0"}]') }}
+        # Full 4-TFM coverage always runs on ubuntu-latest and windows-latest as the
+        # PR/push hard gate for quality-gates, performance-regression, and release builds.
+        # macos-latest runs in the dedicated unit-tests-macos job on schedule/workflow_dispatch
+        # so GitHub macOS arm64 provisioning cancellations (steps=0) do not block gates (C6).
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -163,6 +162,92 @@ jobs:
         if: always()
         with:
           name: test-results-${{ matrix.os }}-${{ matrix.framework }}
+          path: |
+            ./test-results/**/*.trx
+            ./test-results/**/*.xml
+          retention-days: 7
+
+  # Dedicated macOS unit-test matrix on nightly schedule and manual dispatch (C6).
+  # Decoupled from unit-tests so GitHub macOS arm64 runner provisioning cancellations
+  # (steps=0) do not fail Quality Gates or skip In-Process Performance Comparison on PRs.
+  unit-tests-macos:
+    name: Unit Tests (macos-latest, ${{ matrix.framework }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [net8.0, net9.0, net10.0, net11.0]
+
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.426
+            9.0.319
+            10.0.402
+            11.0.100
+          dotnet-quality: 'ga'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/*.props', 'global.json', 'Directory.Build.*') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Restore dependencies
+        run: dotnet restore --verbosity minimal
+
+      - name: Build solution
+        run: dotnet build --configuration Release --no-restore --verbosity minimal
+
+      - name: Run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for project in tests/*/*.Tests.csproj; do
+            frameworks=$(dotnet msbuild "$project" -getProperty:TargetFrameworks -nologo)
+            if [[ ";$frameworks;" != *";${{ matrix.framework }};"* ]]; then
+              continue
+            fi
+
+            project_name=$(basename "$project" .csproj)
+            test_args=(
+              --configuration Release
+              --no-build
+              --framework ${{ matrix.framework }}
+              --filter-not-trait "Category=Integration"
+              --results-directory "./test-results/$project_name"
+              --report-trx
+              --report-trx-filename "unit-tests-macos-latest-${{ matrix.framework }}-$project_name.trx"
+              --minimum-expected-tests 1
+              --no-progress
+            )
+
+            if [[ "$project_name" != "HeroMessaging.Architecture.Tests" ]]; then
+              test_args+=(--coverlet --coverlet-output-format cobertura --coverlet-include "[HeroMessaging*]*")
+            fi
+
+            dotnet test --project "$project" "${test_args[@]}"
+          done
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results-macos-latest-${{ matrix.framework }}
           path: |
             ./test-results/**/*.trx
             ./test-results/**/*.xml
