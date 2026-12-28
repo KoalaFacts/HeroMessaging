@@ -11,7 +11,7 @@ internal sealed record ResourceOptions(string Provider, int Count, int LatencyCo
     public static ResourceOptions Parse(string[] args)
     {
         if (args.Length < 2 || args.Length % 2 != 0)
-            throw new ArgumentException("Use --resource hero|masstransit [--count N] [--latency-count N] [--warmup N].");
+            throw new ArgumentException("Use --resource hero|masstransit|wolverine [--count N] [--latency-count N] [--warmup N].");
 
         ProviderHarness.ValidateName(args[1]);
         var values = new Dictionary<string, int> { ["--count"] = 100_000, ["--latency-count"] = 10_000, ["--warmup"] = 10_000 };
@@ -53,7 +53,7 @@ internal static class ResourceMeasurements
     public static async Task<object> RunAsync(ResourceOptions options)
     {
         RequireConsistentProcessView();
-        await using var harness = ProviderHarness.Create(options.Provider);
+        await using var harness = await ProviderHarness.CreateAsync(options.Provider).ConfigureAwait(false);
         using var process = Process.GetCurrentProcess();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var command = new CompetitiveCommand();
@@ -169,8 +169,14 @@ internal static class ResourceMeasurements
         Stopwatch.Frequency,
         BuildConfiguration = typeof(Program).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration,
         HarnessAssembly = InformationalVersion(typeof(Program).Assembly),
-        SelectedProviderAssembly = DescribeAssembly(harness.Hero?.GetType().Assembly ?? harness.Mediator!.GetType().Assembly),
-        PinnedPackages = new { MassTransit = "8.5.12", BenchmarkDotNet = "0.15.8", MicrosoftExtensionsDependencyInjection = "10.0.13" }
+        SelectedProviderAssembly = DescribeAssembly(harness.SelectedProviderAssembly),
+        PinnedPackages = new
+        {
+            MassTransit = InformationalVersion(typeof(MassTransit.IBus).Assembly),
+            WolverineFx = InformationalVersion(typeof(Wolverine.IMessageBus).Assembly),
+            BenchmarkDotNet = InformationalVersion(typeof(BenchmarkDotNet.Attributes.BenchmarkAttribute).Assembly),
+            MicrosoftExtensionsDependencyInjection = InformationalVersion(typeof(Microsoft.Extensions.DependencyInjection.ServiceProvider).Assembly)
+        }
     };
 
     private static string? InformationalVersion(Assembly assembly) =>

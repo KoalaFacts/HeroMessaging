@@ -1,11 +1,13 @@
 # In-process command dispatch comparison
 
 This standalone benchmark compares the public `IHeroMessaging.SendAsync` facade
-with MassTransit **8.5.12** `IScopedMediator.Send<CompetitiveCommand>`. Both calls
-must await the same handler work. It measures one caller, one retained singleton
-handler/consumer, the same precreated concrete command, and the same small CPU
-workload. The workload completes synchronously during measurements. No application
-retry, outbox, tracing, or other optional middleware is configured.
+with MassTransit **8.5.12** `IScopedMediator.Send<CompetitiveCommand>` and
+Wolverine (`WolverineFx`, MIT: **7.4.3** on `net10.0`, **5.41.1** on `net8.0`/`net9.0`)
+`IMessageBus.InvokeAsync`. All calls must await the same handler work. It measures
+one caller, one retained singleton handler/consumer, the same precreated concrete
+command, and the same small CPU workload. The workload completes synchronously
+during measurements. No application retry, outbox, tracing, or other optional
+middleware is configured.
 
 This is an in-process mediator comparison. It does not measure a broker,
 serialization, persistence, durability, request/response, event fan-out, or
@@ -15,17 +17,45 @@ processor; this single-caller workload does not test that concurrency difference
 
 ## Dependency and lifetime choices
 
-`MassTransit` 8.5.12 and `BenchmarkDotNet` 0.15.8 are pinned only in this executable.
-MassTransit 8.5.12 is an explicit Apache-2.0 **8.x baseline**, not the latest major
-version. A v9 comparison requires the applicable license and a separately recorded
-package version. No licensing checks are bypassed.
+`MassTransit` 8.5.12, `WolverineFx` (7.4.3 + `WolverineFx.RuntimeCompilation` 7.4.3 on `net10.0`,
+5.41.1 on `net8.0`/`net9.0`), and `BenchmarkDotNet` 0.15.8 are referenced only in this
+executable (managed centrally in `Directory.Packages.props`).
 
-The handlers are explicitly registered as singletons on both sides. MassTransit's
+### Why MassTransit 8.5.12 (v8) instead of MassTransit v9?
+
+- **Open-source license boundary:** MassTransit 8.5.12 is the Apache-2.0 **8.x** line.
+  Starting with v9, MassTransit transitioned to Massient's commercial, source-available
+  license.
+- **Zero-key reproducibility:** MassTransit v9 requires a runtime license key
+  (`MT_LICENSE`, `MT_LICENSE_PATH`, or `SetLicense`) on every developer machine,
+  container, and CI runner that executes it. Moving the public benchmark suite to v9
+  would prevent contributors and public CI from reproducing results out of the box.
+  No licensing checks are bypassed.
+- **Compliance & honest labeling:** Commercial software EULAs can restrict
+  unauthorized public competitive benchmarking. Keeping the public MassTransit
+  baseline pinned to Apache-2.0 **8.5.12** (and never relabeling 8.x results as 9.x)
+  avoids licensing ambiguity while providing a reproducible historical baseline.
+  Teams holding a valid MassTransit v9 license whose terms permit benchmarking may
+  run a separate local comparison with their own key and record it explicitly as v9.
+- **Current open-source comparator:** **Wolverine** (`WolverineFx`, MIT license) is
+  included alongside MassTransit 8.5.12 to compare HeroMessaging against a current,
+  actively maintained open-source .NET messaging framework on every supported target
+  framework (`net8.0`–`net10.0`).
+
+The handlers are explicitly registered as singletons on all three sides. MassTransit's
 `AddConsumer` uses `TryAddScoped`, preserving the preceding singleton registration.
 Its scoped mediator is resolved from one explicit scope created during setup, so
-per-message DI scope creation is not charged to just one provider. HeroMessaging
-uses its public facade with `WithMediator().WithEventBus()` because the facade
-also requires an event bus. No events are published.
+per-message DI scope creation is not charged to just one provider. Wolverine uses
+`new HostBuilder()` with `AddLogging()` (no default console or configuration sinks,
+matching the other two providers), `DisableConventionalDiscovery()` plus
+`IncludeType<WolverineCommandHandler>()` (so it does not accidentally discover
+`HeroCommandHandler` or handle `UnhandledCommand`), `CodeGeneration.TypeLoadMode = TypeLoadMode.Dynamic`
+(so Wolverine compiles its handler pipeline in-process without a separate codegen build step;
+note this increases Wolverine's startup time and whole-process working set because Roslyn is
+loaded at runtime — static pre-generated code in Wolverine 7.x avoids that footprint), and a
+scoped `IMessageBus` resolved once during setup. HeroMessaging uses its public facade with
+`WithMediator().WithEventBus()` because the facade also requires an event bus. No
+events are published.
 
 Primary sources checked for these choices:
 
@@ -34,6 +64,8 @@ Primary sources checked for these choices:
 - [Tagged consumer registration](https://github.com/MassTransit/MassTransit/blob/v8.5.12/src/MassTransit/DependencyInjection/Configuration/DependencyInjectionConsumerRegistrationExtensions.cs)
 - [Mediator semantics and scopes](https://masstransit.massient.com/configuration/mediator)
 - [v9 license requirements](https://masstransit.massient.com/configuration/license)
+- [WolverineFx package](https://www.nuget.org/packages/WolverineFx)
+- [Wolverine IMessageBus.InvokeAsync](https://wolverinefx.net/guide/messaging/message-bus.html)
 
 ## Build and verify correctness
 
@@ -85,6 +117,7 @@ Launch **each command separately**, giving each provider its own fresh process:
 ```sh
 dotnet run --project benchmarks/HeroMessaging.CompetitiveBenchmarks -c Release -f net10.0 --no-build -- --resource hero --count 100000 --latency-count 10000 --warmup 10000
 dotnet run --project benchmarks/HeroMessaging.CompetitiveBenchmarks -c Release -f net10.0 --no-build -- --resource masstransit --count 100000 --latency-count 10000 --warmup 10000
+dotnet run --project benchmarks/HeroMessaging.CompetitiveBenchmarks -c Release -f net10.0 --no-build -- --resource wolverine --count 100000 --latency-count 10000 --warmup 10000
 ```
 
 Only the selected provider is initialized in resource mode. The executable still

@@ -86,3 +86,9 @@ public sealed class MassTransitCommandConsumer(BenchmarkWork work) : IConsumer<C
     public Task Consume(ConsumeContext<CompetitiveCommand> context) =>
         work.ExecuteAsync(context.Message, context.CancellationToken);
 }
+
+public sealed class WolverineCommandHandler(BenchmarkWork work)
+{
+    public Task Handle(CompetitiveCommand command, CancellationToken cancellationToken) =>
+        work.ExecuteAsync(command, cancellationToken);
+}
