@@ -1,12 +1,15 @@
 using System.Buffers;
 
-namespace HeroMessaging.Serialization.MessagePack;
+namespace HeroMessaging.Internal;
 
+/// <summary>
+/// Pooled <see cref="IBufferWriter{T}"/> for bytes backed by <see cref="ArrayPool{T}.Shared"/>.
+/// Avoids heap array allocations and works on <c>netstandard2.0</c> where <c>ArrayBufferWriter&lt;T&gt;</c> is unavailable.
+/// </summary>
 internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
 {
     private const int DefaultInitialCapacity = 256;
     private byte[] _buffer;
-    private int _index;
 
     public PooledByteBufferWriter(int initialCapacity = DefaultInitialCapacity)
     {
@@ -16,10 +19,12 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         }
 
         _buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
-        _index = 0;
+        WrittenCount = 0;
     }
 
-    public ReadOnlySpan<byte> WrittenSpan => _buffer.AsSpan(0, _index);
+    public ReadOnlySpan<byte> WrittenSpan => _buffer.AsSpan(0, WrittenCount);
+
+    public int WrittenCount { get; private set; }
 
     public void Advance(int count)
     {
@@ -28,24 +33,24 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
             throw new ArgumentOutOfRangeException(nameof(count));
         }
 
-        if (_index > _buffer.Length - count)
+        if (WrittenCount > _buffer.Length - count)
         {
             throw new InvalidOperationException("Cannot advance past the end of the buffer.");
         }
 
-        _index += count;
+        WrittenCount += count;
     }
 
     public Memory<byte> GetMemory(int sizeHint = 0)
     {
         EnsureCapacity(sizeHint);
-        return _buffer.AsMemory(_index);
+        return _buffer.AsMemory(WrittenCount);
     }
 
     public Span<byte> GetSpan(int sizeHint = 0)
     {
         EnsureCapacity(sizeHint);
-        return _buffer.AsSpan(_index);
+        return _buffer.AsSpan(WrittenCount);
     }
 
     private void EnsureCapacity(int sizeHint)
@@ -60,7 +65,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
             sizeHint = 1;
         }
 
-        if (_buffer.Length - _index >= sizeHint)
+        if (_buffer.Length - WrittenCount >= sizeHint)
         {
             return;
         }
@@ -70,11 +75,11 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         int newSize = currentLength + growBy;
         if ((uint)newSize > int.MaxValue)
         {
-            newSize = _index + sizeHint;
+            newSize = WrittenCount + sizeHint;
         }
 
         var newBuffer = ArrayPool<byte>.Shared.Rent(newSize);
-        Buffer.BlockCopy(_buffer, 0, newBuffer, 0, _index);
+        Buffer.BlockCopy(_buffer, 0, newBuffer, 0, WrittenCount);
         ArrayPool<byte>.Shared.Return(_buffer);
         _buffer = newBuffer;
     }
@@ -85,7 +90,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         if (buffer.Length != 0)
         {
             _buffer = [];
-            _index = 0;
+            WrittenCount = 0;
             ArrayPool<byte>.Shared.Return(buffer);
         }
     }
