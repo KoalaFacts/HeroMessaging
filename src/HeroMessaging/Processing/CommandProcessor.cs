@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using HeroMessaging.Abstractions.Commands;
+using HeroMessaging.Abstractions.Handlers;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Processing;
@@ -28,11 +30,15 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<CommandProcessor> _logger;
     private readonly TimeProvider _timeProvider;
+    private const string CommandInvocationKey = "HeroMessaging.CommandProcessor.CommandInvocation";
     private const string ResponseInvocationKey = "HeroMessaging.CommandProcessor.ResponseInvocation";
     private readonly SemaphoreSlim _processingLock = new(1, 1);
     private readonly ProcessorMetricsCollector _metrics;
     private readonly IdempotencyDecorator? _idempotency;
     private readonly IdempotencyDecorator? _responseIdempotency;
+#if NETCOREAPP3_0_OR_GREATER
+    private readonly bool _useGeneratedDispatch;
+#endif
     private volatile bool _isRunning = true;
     /// <summary>
     /// Gets is running.
@@ -44,10 +50,20 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     /// </summary>
 
     public CommandProcessor(IServiceProvider serviceProvider, ILogger<CommandProcessor>? logger = null, TimeProvider? timeProvider = null)
+#if NETCOREAPP3_0_OR_GREATER
+        : this(serviceProvider, !RuntimeFeature.IsDynamicCodeSupported, logger, timeProvider)
+    {
+    }
+
+    internal CommandProcessor(IServiceProvider serviceProvider, bool useGeneratedDispatch, ILogger<CommandProcessor>? logger = null, TimeProvider? timeProvider = null)
+#endif
     {
         _serviceProvider = serviceProvider;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<CommandProcessor>.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
+#if NETCOREAPP3_0_OR_GREATER
+        _useGeneratedDispatch = useGeneratedDispatch;
+#endif
         _metrics = new ProcessorMetricsCollector(_timeProvider);
         _idempotency = CreateIdempotency(serviceProvider, _timeProvider, CommandHandlerStep.Instance);
         _responseIdempotency = _idempotency is null
@@ -70,13 +86,41 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             return Task.FromException(new ObjectDisposedException(nameof(CommandProcessor)));
         }
 
-        CommandHandlerInvokerCache.CommandInvoker invoker;
         object handler;
+        Type handlerType;
+        Func<object, ICommand, CancellationToken, Task>? dynamicInvoker = null;
+        Func<object, object, CancellationToken, Task>? generatedInvoker = null;
         try
         {
-            invoker = CommandHandlerInvokerCache.Get(command.GetType());
+#if NETCOREAPP3_0_OR_GREATER
+            if (RuntimeFeature.IsDynamicCodeSupported)
+            {
+                if (_useGeneratedDispatch)
+                {
+                    // Resolve before waiting to preserve handler lifetime and failure ordering.
+                    (handler, handlerType, generatedInvoker) = ResolveGeneratedCommandHandler(command);
+                }
+                else
+                {
+                    var invoker = CommandHandlerInvokerCache.Get(command.GetType());
+                    handler = _serviceProvider.GetService(invoker.HandlerType)
+                        ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+                    handlerType = invoker.HandlerType;
+                    dynamicInvoker = invoker.Invoke;
+                }
+            }
+            else
+            {
+                // NativeAOT trims the RuntimeFeature.IsDynamicCodeSupported branch above so CommandHandlerInvokerCache stays unreachable.
+                (handler, handlerType, generatedInvoker) = ResolveGeneratedCommandHandler(command);
+            }
+#else
+            var invoker = CommandHandlerInvokerCache.Get(command.GetType());
             handler = _serviceProvider.GetService(invoker.HandlerType)
                 ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+            handlerType = invoker.HandlerType;
+            dynamicInvoker = invoker.Invoke;
+#endif
         }
         catch (Exception ex)
         {
@@ -96,7 +140,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             bool ranToCompletion;
             try
             {
-                execution = invoker.Invoke(handler, command, cancellationToken);
+                execution = InvokeCommand(handler, command, dynamicInvoker, generatedInvoker, cancellationToken);
                 ranToCompletion = execution.Status == TaskStatus.RanToCompletion;
             }
             catch (OperationCanceledException ex)
@@ -123,7 +167,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             return CompleteAfterLockAsync(command, execution, startTime);
         }
 
-        return SendSlowAsync(command, invoker.HandlerType, handler, invoker, cancellationToken);
+        return SendSlowAsync(command, handlerType, handler, dynamicInvoker, generatedInvoker, cancellationToken);
     }
 
     private async Task CompleteAfterLockAsync(ICommand command, Task execution, long startTime)
@@ -151,7 +195,9 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     }
 
     private async Task SendSlowAsync(ICommand command, Type handlerType, object handler,
-        CommandHandlerInvokerCache.CommandInvoker invoker, CancellationToken cancellationToken)
+        Func<object, ICommand, CancellationToken, Task>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task>? generatedInvoker,
+        CancellationToken cancellationToken)
     {
         await _processingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -160,11 +206,11 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             var startTime = _timeProvider.GetTimestamp();
             if (_idempotency is null)
             {
-                await invoker.Invoke(handler, command, cancellationToken).ConfigureAwait(false);
+                await InvokeCommand(handler, command, dynamicInvoker, generatedInvoker, cancellationToken).ConfigureAwait(false);
             }
             else
             {
-                await InvokeIdempotentAsync(_idempotency, handler, handlerType, command, cancellationToken)
+                await InvokeIdempotentAsync(_idempotency, handler, handlerType, dynamicInvoker, generatedInvoker, command, cancellationToken)
                     .ConfigureAwait(false);
             }
             var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
@@ -202,13 +248,41 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             return Task.FromException<TResponse>(new ObjectDisposedException(nameof(CommandProcessor)));
         }
 
-        CommandHandlerInvokerCache.ResponseInvoker<TResponse> invoker;
         object handler;
+        Type handlerType;
+        Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker = null;
+        Func<object, object, CancellationToken, Task<TResponse>>? generatedInvoker = null;
         try
         {
-            invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
+#if NETCOREAPP3_0_OR_GREATER
+            if (RuntimeFeature.IsDynamicCodeSupported)
+            {
+                if (_useGeneratedDispatch)
+                {
+                    // Resolve before waiting to preserve handler lifetime and failure ordering.
+                    (handler, handlerType, generatedInvoker) = ResolveGeneratedResponseCommandHandler<TResponse>(command);
+                }
+                else
+                {
+                    var invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
+                    handler = _serviceProvider.GetService(invoker.HandlerType)
+                        ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+                    handlerType = invoker.HandlerType;
+                    dynamicInvoker = invoker.Invoke;
+                }
+            }
+            else
+            {
+                // NativeAOT trims the RuntimeFeature.IsDynamicCodeSupported branch above so CommandHandlerInvokerCache stays unreachable.
+                (handler, handlerType, generatedInvoker) = ResolveGeneratedResponseCommandHandler<TResponse>(command);
+            }
+#else
+            var invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
             handler = _serviceProvider.GetService(invoker.HandlerType)
                 ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+            handlerType = invoker.HandlerType;
+            dynamicInvoker = invoker.Invoke;
+#endif
         }
         catch (Exception ex)
         {
@@ -228,7 +302,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             bool ranToCompletion;
             try
             {
-                execution = invoker.Invoke(handler, command, cancellationToken);
+                execution = InvokeResponseCommand(handler, command, dynamicInvoker, generatedInvoker, cancellationToken);
                 ranToCompletion = execution.Status == TaskStatus.RanToCompletion;
             }
             catch (OperationCanceledException ex)
@@ -255,7 +329,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             return CompleteAfterLockAsync(command, execution, startTime);
         }
 
-        return SendSlowAsync(command, handler, invoker, cancellationToken);
+        return SendSlowAsync(command, handler, handlerType, dynamicInvoker, generatedInvoker, cancellationToken);
     }
 
     private async Task<TResponse> CompleteAfterLockAsync<TResponse>(ICommand<TResponse> command,
@@ -285,7 +359,10 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     }
 
     private async Task<TResponse> SendSlowAsync<TResponse>(ICommand<TResponse> command, object handler,
-        CommandHandlerInvokerCache.ResponseInvoker<TResponse> invoker, CancellationToken cancellationToken)
+        Type handlerType,
+        Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task<TResponse>>? generatedInvoker,
+        CancellationToken cancellationToken)
     {
         await _processingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -293,8 +370,8 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             cancellationToken.ThrowIfCancellationRequested();
             var startTime = _timeProvider.GetTimestamp();
             var result = _responseIdempotency is null
-                ? await invoker.Invoke(handler, command, cancellationToken).ConfigureAwait(false)
-                : await InvokeIdempotentAsync(_responseIdempotency, handler, invoker, command, cancellationToken)
+                ? await InvokeResponseCommand(handler, command, dynamicInvoker, generatedInvoker, cancellationToken).ConfigureAwait(false)
+                : await InvokeIdempotentAsync(_responseIdempotency, handler, handlerType, dynamicInvoker, generatedInvoker, command, cancellationToken)
                     .ConfigureAwait(false);
             var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
 
@@ -316,6 +393,50 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
             _processingLock.Release();
         }
     }
+
+    private static Task InvokeCommand(object handler, ICommand command,
+        Func<object, ICommand, CancellationToken, Task>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task>? generatedInvoker,
+        CancellationToken cancellationToken) =>
+        generatedInvoker is not null
+            ? generatedInvoker(handler, command, cancellationToken)
+            : dynamicInvoker!(handler, command, cancellationToken);
+
+    private static Task<TResponse> InvokeResponseCommand<TResponse>(object handler, ICommand<TResponse> command,
+        Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task<TResponse>>? generatedInvoker,
+        CancellationToken cancellationToken) =>
+        generatedInvoker is not null
+            ? generatedInvoker(handler, command, cancellationToken)
+            : dynamicInvoker!(handler, command, cancellationToken);
+
+#if NETCOREAPP3_0_OR_GREATER
+    private (object Handler, Type HandlerType, Func<object, object, CancellationToken, Task> Invoke) ResolveGeneratedCommandHandler(ICommand command)
+    {
+        if (_serviceProvider is IKeyedServiceProvider keyedProvider &&
+            keyedProvider.GetKeyedService(
+                typeof(Tuple<object, Type, Func<object, object, CancellationToken, Task>>),
+                (typeof(ICommandHandler<>), command.GetType())) is Tuple<object, Type, Func<object, object, CancellationToken, Task>> generated)
+        {
+            return (generated.Item1, generated.Item2, generated.Item3);
+        }
+
+        throw new InvalidOperationException($"No generated handler found for command type {command.GetType().Name}. Use AddGeneratedHandlers for NativeAOT command dispatch.");
+    }
+
+    private (object Handler, Type HandlerType, Func<object, object, CancellationToken, Task<TResponse>> Invoke) ResolveGeneratedResponseCommandHandler<TResponse>(ICommand<TResponse> command)
+    {
+        if (_serviceProvider is IKeyedServiceProvider keyedProvider &&
+            keyedProvider.GetKeyedService(
+                typeof(Tuple<object, Type, Func<object, object, CancellationToken, Task<TResponse>>>),
+                (typeof(ICommandHandler<,>), command.GetType())) is Tuple<object, Type, Func<object, object, CancellationToken, Task<TResponse>>> generated)
+        {
+            return (generated.Item1, generated.Item2, generated.Item3);
+        }
+
+        throw new InvalidOperationException($"No generated handler found for command type {command.GetType().Name}. Use AddGeneratedHandlers for NativeAOT command dispatch.");
+    }
+#endif
 
     private static async Task RethrowAsync(Exception exception)
     {
@@ -347,9 +468,12 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     }
 
     private static async Task InvokeIdempotentAsync(IdempotencyDecorator idempotency, object handler, Type handlerType,
+        Func<object, ICommand, CancellationToken, Task>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task>? generatedInvoker,
         ICommand command, CancellationToken cancellationToken)
     {
-        var context = new ProcessingContext(nameof(CommandProcessor)) { Handler = handler, HandlerType = handlerType };
+        var context = new ProcessingContext(nameof(CommandProcessor)) { Handler = handler, HandlerType = handlerType }
+            .WithMetadata(CommandInvocationKey, new CommandInvocation(handler, dynamicInvoker, generatedInvoker));
         var result = await idempotency.ProcessAsync(command, context, cancellationToken).ConfigureAwait(false);
         if (!result.Success)
         {
@@ -359,12 +483,15 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     }
 
     private async Task<TResponse> InvokeIdempotentAsync<TResponse>(IdempotencyDecorator idempotency, object handler,
-        CommandHandlerInvokerCache.ResponseInvoker<TResponse> invoker, ICommand<TResponse> command, CancellationToken cancellationToken)
+        Type handlerType,
+        Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task<TResponse>>? generatedInvoker,
+        ICommand<TResponse> command, CancellationToken cancellationToken)
     {
         // The handler itself stays in the context so the idempotency key names the handler type, as for commands
         // without a response; the typed invoker travels in the metadata.
-        var context = new ProcessingContext(nameof(CommandProcessor)) { Handler = handler, HandlerType = invoker.HandlerType }
-            .WithMetadata(ResponseInvocationKey, new ResponseInvocation<TResponse>(handler, invoker));
+        var context = new ProcessingContext(nameof(CommandProcessor)) { Handler = handler, HandlerType = handlerType }
+            .WithMetadata(ResponseInvocationKey, new ResponseInvocation<TResponse>(handler, dynamicInvoker, generatedInvoker));
         var result = await idempotency.ProcessAsync(command, context, cancellationToken).ConfigureAwait(false);
         if (!result.Success)
         {
@@ -378,6 +505,20 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
     private TResponse ConvertResponse<TResponse>(object? data, ICommand<TResponse> command) =>
         CachedResponseConverter.Convert<TResponse>(data, _serviceProvider, "command", command);
 
+    /// <summary>The handler and its invoker for one command without a response.</summary>
+    private interface ICommandInvocation
+    {
+        Task InvokeAsync(ICommand command, CancellationToken cancellationToken);
+    }
+
+    private sealed class CommandInvocation(object handler,
+        Func<object, ICommand, CancellationToken, Task>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task>? generatedInvoker) : ICommandInvocation
+    {
+        public Task InvokeAsync(ICommand command, CancellationToken cancellationToken) =>
+            InvokeCommand(handler, command, dynamicInvoker, generatedInvoker, cancellationToken);
+    }
+
     /// <summary>
     /// Runs the command handler for the idempotency decorator. Handler failures become a failed result so the
     /// decorator can classify and cache them; cancellation propagates so it is never cached.
@@ -389,10 +530,10 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
         public async ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context,
             CancellationToken cancellationToken = default)
         {
-            var invoker = CommandHandlerInvokerCache.Get(message.GetType());
             try
             {
-                await invoker.Invoke(context.Handler!, (ICommand)message, cancellationToken).ConfigureAwait(false);
+                await context.GetMetadataReference<ICommandInvocation>(CommandInvocationKey)!
+                    .InvokeAsync((ICommand)message, cancellationToken).ConfigureAwait(false);
                 return ProcessingResult.Successful();
             }
             catch (OperationCanceledException)
@@ -412,11 +553,13 @@ public class CommandProcessor : ICommandProcessor, IProcessor, IAsyncDisposable
         Task<object?> InvokeAsync(ICommand command, CancellationToken cancellationToken);
     }
 
-    private sealed class ResponseInvocation<TResponse>(object handler, CommandHandlerInvokerCache.ResponseInvoker<TResponse> invoker)
+    private sealed class ResponseInvocation<TResponse>(object handler,
+        Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task<TResponse>>? generatedInvoker)
         : IResponseInvocation
     {
         public async Task<object?> InvokeAsync(ICommand command, CancellationToken cancellationToken) =>
-            await invoker.Invoke(handler, (ICommand<TResponse>)command, cancellationToken).ConfigureAwait(false);
+            await InvokeResponseCommand(handler, (ICommand<TResponse>)command, dynamicInvoker, generatedInvoker, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

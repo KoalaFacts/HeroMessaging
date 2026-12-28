@@ -24,6 +24,9 @@ services.AddSingleton(state);
 services.AddSingleton(storage);
 services.AddSingleton<Func<QueryScenarios.ProbeQuery, CancellationToken, Task<string>>>(static (_, _) => throw new InvalidOperationException("Query scenario is not configured."));
 services.AddSingleton(new QueryScenarios.QueryState());
+services.AddSingleton<Func<CommandScenarios.ProbeCommand, CancellationToken, Task>>(static (_, _) => throw new InvalidOperationException("Command scenario is not configured."));
+services.AddSingleton<Func<CommandScenarios.ProbeResponseCommand, CancellationToken, Task<string>>>(static (_, _) => throw new InvalidOperationException("Command response scenario is not configured."));
+services.AddSingleton(new CommandScenarios.CommandState());
 services.AddGeneratedHandlers();
 
 var registrations = services.Where(d => d.ServiceType == typeof(IEventHandler<ProbeEvent>)).ToArray();
@@ -74,6 +77,7 @@ Console.WriteLine($"PASS generatedHandlers=1 handlerCalls={state.Calls} asyncDis
 Console.WriteLine("SCOPE: typed handler and in-memory storage on the recorded SDK/runtime/RID only; no EventBus dynamic routing, external services, or performance acceptance.");
 
 await QueryScenarios.RunAsync();
+await CommandScenarios.RunAsync();
 
 Console.WriteLine("NATIVE_AOT_PASS");
 return 0;

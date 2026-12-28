@@ -9,16 +9,23 @@ namespace HeroMessaging.Internal;
 internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
 {
     private const int DefaultInitialCapacity = 256;
+    private readonly ArrayPool<byte> _pool;
     private byte[] _buffer;
 
     public PooledByteBufferWriter(int initialCapacity = DefaultInitialCapacity)
+        : this(ArrayPool<byte>.Shared, initialCapacity)
     {
+    }
+
+    internal PooledByteBufferWriter(ArrayPool<byte> pool, int initialCapacity = DefaultInitialCapacity)
+    {
+        _pool = pool ?? throw new ArgumentNullException(nameof(pool));
         if (initialCapacity <= 0)
         {
             initialCapacity = DefaultInitialCapacity;
         }
 
-        _buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+        _buffer = _pool.Rent(initialCapacity);
         WrittenCount = 0;
     }
 
@@ -78,9 +85,9 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
             newSize = WrittenCount + sizeHint;
         }
 
-        var newBuffer = ArrayPool<byte>.Shared.Rent(newSize);
+        var newBuffer = _pool.Rent(newSize);
         Buffer.BlockCopy(_buffer, 0, newBuffer, 0, WrittenCount);
-        ArrayPool<byte>.Shared.Return(_buffer);
+        _pool.Return(_buffer, clearArray: true);
         _buffer = newBuffer;
     }
 
@@ -91,7 +98,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
         {
             _buffer = [];
             WrittenCount = 0;
-            ArrayPool<byte>.Shared.Return(buffer);
+            _pool.Return(buffer, clearArray: true);
         }
     }
 }

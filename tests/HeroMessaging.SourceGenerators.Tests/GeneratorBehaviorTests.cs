@@ -245,6 +245,103 @@ public class GeneratorBehaviorTests
             Assert.Contains("OrderHandler", generated);
             Assert.DoesNotContain("BaseHandler", generated);
         }
+
+        [Fact]
+        public void CommandRegistration_GeneratesKeyedDispatchWhenKeyedDiAvailable()
+        {
+            var generated = Generate(new HandlerRegistrationGenerator(), """
+                using System.Threading;
+                using System.Threading.Tasks;
+                namespace Microsoft.Extensions.DependencyInjection
+                {
+                    public interface IKeyedServiceProvider { }
+                }
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface ICommandHandler<TCommand>
+                    {
+                        Task HandleAsync(TCommand command, CancellationToken cancellationToken = default);
+                    }
+                    public interface ICommandHandler<TCommand, TResponse>
+                    {
+                        Task<TResponse> HandleAsync(TCommand command, CancellationToken cancellationToken = default);
+                    }
+                }
+                namespace Sample
+                {
+                    public sealed class VoidCommand { }
+                    public sealed class ResponseCommand { }
+                    public sealed class VoidHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<VoidCommand>
+                    {
+                        public Task HandleAsync(VoidCommand command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                    public sealed class ResponseHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<ResponseCommand, int>
+                    {
+                        public Task<int> HandleAsync(ResponseCommand command, CancellationToken cancellationToken = default) => Task.FromResult(42);
+                    }
+                }
+                """);
+
+            Assert.Contains("services.AddKeyedTransient<global::System.Tuple<object, global::System.Type, global::System.Func<object, object, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task>>>(", generated);
+            Assert.Contains("(typeof(global::HeroMessaging.Abstractions.Handlers.ICommandHandler<>), typeof(global::Sample.VoidCommand)), static (provider, _) =>", generated);
+            Assert.Contains("services.AddKeyedTransient<global::System.Tuple<object, global::System.Type, global::System.Func<object, object, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task<int>>>>(", generated);
+            Assert.Contains("(typeof(global::HeroMessaging.Abstractions.Handlers.ICommandHandler<,>), typeof(global::Sample.ResponseCommand)), static (provider, _) =>", generated);
+        }
+
+        [Fact]
+        public void CommandRegistration_CompilesAndRunsWithoutKeyedDependencyInjection()
+        {
+            const string source = """
+                namespace Microsoft.Extensions.DependencyInjection
+                {
+                    public interface IServiceCollection { }
+                    public sealed class ServiceCollection : IServiceCollection { public int Count; }
+                    public static class Extensions
+                    {
+                        public static IServiceCollection AddTransient(this IServiceCollection services, System.Type service, System.Type implementation)
+                        {
+                            ((ServiceCollection)services).Count++;
+                            return services;
+                        }
+                    }
+                }
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface ICommandHandler<TCommand> { }
+                    public interface ICommandHandler<TCommand, TResponse> { }
+                }
+                namespace Sample
+                {
+                    public sealed class VoidCmd { }
+                    public sealed class RespCmd { }
+                    public sealed class VoidHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<VoidCmd> { }
+                    public sealed class RespHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<RespCmd, int> { }
+                    public static class Probe
+                    {
+                        public static int Run()
+                        {
+                            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+                            GeneratedHandlerRegistrationExtensions.AddGeneratedHandlers(services);
+                            return services.Count;
+                        }
+                    }
+                }
+                """;
+            var references = References.Where(reference => reference.Display is not null &&
+                new[] { "System.Private.CoreLib.dll", "System.Runtime.dll", "netstandard.dll" }
+                    .Contains(Path.GetFileName(reference.Display), StringComparer.Ordinal));
+            var compilation = CSharpCompilation.Create("LegacyDiCommandProbe", [CSharpSyntaxTree.ParseText(source, cancellationToken: TestContext.Current.CancellationToken)], references,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            var driver = CSharpGeneratorDriver.Create(new HandlerRegistrationGenerator().AsSourceGenerator());
+            driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics, TestContext.Current.CancellationToken);
+            Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+            using var bytes = new MemoryStream();
+            var result = output.Emit(bytes, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+            var assembly = System.Reflection.Assembly.Load(bytes.ToArray());
+            var method = assembly.GetType("Sample.Probe", throwOnError: true)!.GetMethod("Run")!;
+            Assert.Equal(2, Assert.IsType<int>(method.Invoke(null, null)));
+        }
     }
 
     public class Logging

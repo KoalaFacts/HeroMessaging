@@ -153,7 +153,11 @@ internal static class QueryScenarios
             .AddSingleton(new ProbeState())
             .AddSingleton<HeroMessaging.Abstractions.Storage.IBasicMessageStorage>(new HeroMessaging.Storage.InMemoryMessageStorage(TimeProvider.System))
             .AddSingleton(state ?? new QueryState())
-            .AddSingleton(execute).AddGeneratedHandlers();
+            .AddSingleton(execute)
+            .AddSingleton(new CommandScenarios.CommandState())
+            .AddSingleton<Func<CommandScenarios.ProbeCommand, CancellationToken, Task>>(static (_, _) => throw new InvalidOperationException("Command scenario is not configured."))
+            .AddSingleton<Func<CommandScenarios.ProbeResponseCommand, CancellationToken, Task<string>>>(static (_, _) => throw new InvalidOperationException("Command response scenario is not configured."))
+            .AddGeneratedHandlers();
 
     private static ServiceProvider Provider(ProbeHandler handler) => Services(handler.Execute)
         .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
