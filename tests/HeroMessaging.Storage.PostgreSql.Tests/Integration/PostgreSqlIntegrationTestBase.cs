@@ -1,3 +1,4 @@
+using HeroMessaging.Tests.Shared;
 using Testcontainers.PostgreSql;
 using Xunit;
 
@@ -24,7 +25,7 @@ public abstract class PostgreSqlIntegrationTestBase : IAsyncLifetime
         else
         {
             // Fall back to Testcontainers for local development
-            Container = new PostgreSqlBuilder("postgres:17-alpine")
+            Container = new PostgreSqlBuilder(TestContainerImages.PostgreSql)
                 .WithPassword("postgres")
                 .Build();
 

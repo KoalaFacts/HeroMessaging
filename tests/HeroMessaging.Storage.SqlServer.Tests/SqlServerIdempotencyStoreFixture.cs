@@ -1,3 +1,4 @@
+using HeroMessaging.Tests.Shared;
 using Microsoft.Data.SqlClient;
 using Testcontainers.MsSql;
 using Xunit;
@@ -25,7 +26,7 @@ public sealed class SqlServerIdempotencyStoreFixture : IAsyncLifetime
         else
         {
             // Fall back to Testcontainers for local development
-            _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest")
+            _container = new MsSqlBuilder(TestContainerImages.SqlServer)
                 .WithPassword("YourStrong@Passw0rd")
                 .Build();
 

@@ -1,3 +1,4 @@
+using HeroMessaging.Tests.Shared;
 using Testcontainers.PostgreSql;
 using Xunit;
 
@@ -24,7 +25,7 @@ public sealed class PostgreSqlIdempotencyStoreFixture : IAsyncLifetime
         else
         {
             // Fall back to Testcontainers for local development
-            _container = new PostgreSqlBuilder("postgres:17-alpine")
+            _container = new PostgreSqlBuilder(TestContainerImages.PostgreSql)
                 .WithPassword("postgres")
                 .Build();
 

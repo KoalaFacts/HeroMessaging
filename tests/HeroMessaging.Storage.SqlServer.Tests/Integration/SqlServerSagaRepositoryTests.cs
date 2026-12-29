@@ -1,3 +1,4 @@
+using HeroMessaging.Tests.Shared;
 using HeroMessaging.Abstractions.Sagas;
 using Microsoft.Extensions.Time.Testing;
 using Testcontainers.MsSql;
@@ -25,7 +26,7 @@ public class SqlServerSagaRepositoryTests : IAsyncLifetime
         var connectionString = Environment.GetEnvironmentVariable("SqlServer__ConnectionString");
         if (string.IsNullOrEmpty(connectionString))
         {
-            _sqlContainer = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest")
+            _sqlContainer = new MsSqlBuilder(TestContainerImages.SqlServer)
                 .WithPassword("YourStrong@Passw0rd")
                 .Build();
 
