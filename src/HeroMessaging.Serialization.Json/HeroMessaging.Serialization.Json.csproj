@@ -3,6 +3,7 @@
   <PropertyGroup>
     <Description>System.Text.Json serialization plugin for HeroMessaging. Provides JSON message serialization with high performance and .NET integration.</Description>
     <PackageTags>messaging;serialization;json;system-text-json</PackageTags>
+    <IsAotCompatible Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net8.0'))">true</IsAotCompatible>
   </PropertyGroup>
 
   <ItemGroup>
