@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Serialization;
@@ -129,7 +132,18 @@ internal sealed class ExternalOutboxDelivery(
     }
 
     private ValueTask<byte[]> SerializeConcreteAsync(IMessage message, CancellationToken cancellationToken)
-        => messageSerializer.SerializeAsync((dynamic)message, cancellationToken);
+    {
+#if NETCOREAPP3_0_OR_GREATER
+        if (RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return ExternalOutboxSerializerInvokerCache.Get(message.GetType())(messageSerializer, message, cancellationToken);
+        }
+
+        return messageSerializer.SerializeAsync(message, cancellationToken);
+#else
+        return ExternalOutboxSerializerInvokerCache.Get(message.GetType())(messageSerializer, message, cancellationToken);
+#endif
+    }
 
     private async Task RenewLeaseAsync(string entryId, Guid token, CancellationTokenSource delivery)
     {
@@ -156,4 +170,23 @@ internal sealed class ExternalOutboxDelivery(
             await delivery.CancelAsync().ConfigureAwait(false);
         }
     }
+}
+
+internal static class ExternalOutboxSerializerInvokerCache
+{
+    private static readonly ConcurrentDictionary<Type, Func<IMessageSerializer, IMessage, CancellationToken, ValueTask<byte[]>>> Invokers = new();
+    private static readonly MethodInfo CreateInvokerMethod = typeof(ExternalOutboxSerializerInvokerCache)
+        .GetMethod(nameof(CreateInvoker), BindingFlags.NonPublic | BindingFlags.Static)
+        ?? throw new InvalidOperationException($"Missing {nameof(CreateInvoker)}.");
+
+    public static Func<IMessageSerializer, IMessage, CancellationToken, ValueTask<byte[]>> Get(Type messageType) =>
+        Invokers.GetOrAdd(messageType, static type =>
+            (Func<IMessageSerializer, IMessage, CancellationToken, ValueTask<byte[]>>)(
+                CreateInvokerMethod.MakeGenericMethod(type).Invoke(null, null)
+                ?? throw new InvalidOperationException($"Failed to create serializer invoker for {type.FullName}.")));
+
+    private static Func<IMessageSerializer, IMessage, CancellationToken, ValueTask<byte[]>> CreateInvoker<TMessage>()
+        where TMessage : IMessage =>
+        static (serializer, message, cancellationToken) =>
+            serializer.SerializeAsync((TMessage)message, cancellationToken);
 }

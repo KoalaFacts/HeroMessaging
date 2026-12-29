@@ -1,6 +1,8 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using HeroMessaging.Abstractions.Serialization;
 using HeroMessaging.Internal;
 
@@ -9,18 +11,76 @@ namespace HeroMessaging.Serialization.Json;
 /// <summary>
 /// JSON message serializer using System.Text.Json
 /// </summary>
-public class JsonMessageSerializer(
-    SerializationOptions? options = null,
-    JsonSerializerOptions? jsonOptions = null,
-    ICompressionProvider? compressionProvider = null) : IMessageSerializer
+public class JsonMessageSerializer : IMessageSerializer
 {
     private const int DefaultMaxDepth = 32;
-    private readonly SerializationOptions _options = options ?? new SerializationOptions();
-    private readonly JsonSerializerOptions _jsonOptions = jsonOptions ?? CreateDefaultOptions();
-    private readonly JsonWriterOptions _writerOptions = CreateWriterOptions(jsonOptions);
-    private readonly JsonReaderOptions _readerOptions = CreateReaderOptions(jsonOptions);
-    private readonly ICompressionProvider _compressionProvider = compressionProvider ?? new GZipCompressionProvider(
-        options is { MaxMessageSize: > 0 } ? options.MaxMessageSize : GZipCompressionProvider.DefaultMaxDecompressedSize);
+    private readonly SerializationOptions _options;
+    private readonly JsonSerializerOptions _jsonOptions;
+    private readonly JsonWriterOptions _writerOptions;
+    private readonly JsonReaderOptions _readerOptions;
+    private readonly ICompressionProvider _compressionProvider;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="JsonMessageSerializer"/> class using reflection-based metadata when no <see cref="JsonSerializerOptions.TypeInfoResolver"/> is configured.
+    /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("JSON serialization and deserialization might require types that cannot be statically analyzed. Use the constructor accepting JsonSerializerContext or IJsonTypeInfoResolver for NativeAOT.")]
+    [RequiresDynamicCode("JSON serialization and deserialization might require types that cannot be statically analyzed and might need runtime code generation. Use the constructor accepting JsonSerializerContext or IJsonTypeInfoResolver for NativeAOT.")]
+#endif
+    public JsonMessageSerializer(
+        SerializationOptions? options = null,
+        JsonSerializerOptions? jsonOptions = null,
+        ICompressionProvider? compressionProvider = null)
+    {
+        _options = options ?? new SerializationOptions();
+        _jsonOptions = EnsureTypeInfoResolver(jsonOptions);
+        _writerOptions = CreateWriterOptions(jsonOptions);
+        _readerOptions = CreateReaderOptions(jsonOptions);
+        _compressionProvider = CreateCompressionProvider(options, compressionProvider);
+    }
+
+    /// <summary>
+    /// Initializes a new NativeAOT-compatible instance of the <see cref="JsonMessageSerializer"/> class using a source-generated <see cref="JsonSerializerContext"/>.
+    /// </summary>
+    public JsonMessageSerializer(
+        JsonSerializerContext context,
+        SerializationOptions? options = null,
+        ICompressionProvider? compressionProvider = null)
+    {
+        if (context is null)
+        {
+            throw new ArgumentNullException(nameof(context));
+        }
+
+        _options = options ?? new SerializationOptions();
+        _jsonOptions = context.Options;
+        _writerOptions = CreateWriterOptions(context.Options);
+        _readerOptions = CreateReaderOptions(context.Options);
+        _compressionProvider = CreateCompressionProvider(options, compressionProvider);
+    }
+
+    /// <summary>
+    /// Initializes a new NativeAOT-compatible instance of the <see cref="JsonMessageSerializer"/> class using an explicit <see cref="IJsonTypeInfoResolver"/>.
+    /// </summary>
+    public JsonMessageSerializer(
+        IJsonTypeInfoResolver typeInfoResolver,
+        SerializationOptions? options = null,
+        JsonSerializerOptions? jsonOptions = null,
+        ICompressionProvider? compressionProvider = null)
+    {
+        if (typeInfoResolver is null)
+        {
+            throw new ArgumentNullException(nameof(typeInfoResolver));
+        }
+
+        _options = options ?? new SerializationOptions();
+        _jsonOptions = jsonOptions is not null
+            ? new JsonSerializerOptions(jsonOptions) { TypeInfoResolver = typeInfoResolver }
+            : CreateAotDefaultOptions(typeInfoResolver);
+        _writerOptions = CreateWriterOptions(jsonOptions);
+        _readerOptions = CreateReaderOptions(jsonOptions);
+        _compressionProvider = CreateCompressionProvider(options, compressionProvider);
+    }
     /// <summary>
     /// Gets content type.
     /// </summary>
@@ -44,7 +104,7 @@ public class JsonMessageSerializer(
         {
             using (var writer = new Utf8JsonWriter(bufferWriter, _writerOptions))
             {
-                JsonSerializer.Serialize(writer, message, _jsonOptions);
+                SerializeToWriter(writer, message);
             }
 
             if (_options.MaxMessageSize > 0 && bufferWriter.WrittenCount > _options.MaxMessageSize)
@@ -72,7 +132,7 @@ public class JsonMessageSerializer(
 
         using var bufferWriter = new PooledByteBufferWriter(destination.Length);
         using var writer = new Utf8JsonWriter(bufferWriter, _writerOptions);
-        JsonSerializer.Serialize(writer, message, _jsonOptions);
+        SerializeToWriter(writer, message);
         writer.Flush();
 
         var written = bufferWriter.WrittenSpan;
@@ -125,7 +185,8 @@ public class JsonMessageSerializer(
 
         EnsureMessageSize(data.Length);
         var reader = new Utf8JsonReader(data, _readerOptions);
-        return JsonSerializer.Deserialize<T>(ref reader, _jsonOptions)!;
+        var typeInfo = (JsonTypeInfo<T>)_jsonOptions.GetTypeInfo(typeof(T));
+        return JsonSerializer.Deserialize(ref reader, typeInfo)!;
     }
     /// <summary>
     /// Executes deserialize.
@@ -137,7 +198,8 @@ public class JsonMessageSerializer(
 
         EnsureMessageSize(data.Length);
         var reader = new Utf8JsonReader(data, _readerOptions);
-        return JsonSerializer.Deserialize(ref reader, messageType, _jsonOptions);
+        var typeInfo = _jsonOptions.GetTypeInfo(messageType);
+        return JsonSerializer.Deserialize(ref reader, typeInfo);
     }
     /// <summary>
     /// Executes deserialize async.
@@ -212,6 +274,54 @@ public class JsonMessageSerializer(
         MaxDepth = options is null ? DefaultMaxDepth : options.MaxDepth
     };
 
+    private void SerializeToWriter<T>(Utf8JsonWriter writer, T message)
+    {
+        var runtimeType = message!.GetType();
+        if (runtimeType == typeof(T) && _jsonOptions.GetTypeInfo(typeof(T)) is JsonTypeInfo<T> exactTypeInfo)
+        {
+            JsonSerializer.Serialize(writer, message, exactTypeInfo);
+        }
+        else
+        {
+            JsonSerializer.Serialize(writer, message, _jsonOptions.GetTypeInfo(runtimeType));
+        }
+    }
+
+    private static ICompressionProvider CreateCompressionProvider(SerializationOptions? options, ICompressionProvider? compressionProvider) =>
+        compressionProvider ?? new GZipCompressionProvider(
+            options is { MaxMessageSize: > 0 } ? options.MaxMessageSize : GZipCompressionProvider.DefaultMaxDecompressedSize);
+
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("JSON serialization and deserialization might require types that cannot be statically analyzed.")]
+    [RequiresDynamicCode("JSON serialization and deserialization might require types that cannot be statically analyzed and might need runtime code generation.")]
+#endif
+    private static JsonSerializerOptions EnsureTypeInfoResolver(JsonSerializerOptions? options)
+    {
+        if (options is null)
+        {
+            return CreateDefaultOptions();
+        }
+
+        return options.TypeInfoResolver is not null
+            ? options
+            : new JsonSerializerOptions(options) { TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+    }
+
+    private static JsonSerializerOptions CreateAotDefaultOptions(IJsonTypeInfoResolver typeInfoResolver) => new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        ReferenceHandler = ReferenceHandler.IgnoreCycles,
+        MaxDepth = DefaultMaxDepth,
+        TypeInfoResolver = typeInfoResolver
+    };
+
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("JSON serialization and deserialization might require types that cannot be statically analyzed.")]
+    [RequiresDynamicCode("JSON serialization and deserialization might require types that cannot be statically analyzed and might need runtime code generation.")]
+#endif
     private static JsonSerializerOptions CreateDefaultOptions()
     {
         return new JsonSerializerOptions
@@ -225,7 +335,8 @@ public class JsonMessageSerializer(
                 new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)
             },
             ReferenceHandler = ReferenceHandler.IgnoreCycles,
-            MaxDepth = DefaultMaxDepth
+            MaxDepth = DefaultMaxDepth,
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver()
         };
     }
 }
