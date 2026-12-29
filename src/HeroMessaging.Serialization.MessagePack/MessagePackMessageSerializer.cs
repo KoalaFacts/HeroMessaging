@@ -91,6 +91,11 @@ public class MessagePackMessageSerializer(SerializationOptions? options = null, 
         MessagePackSerializer.Serialize(bufferWriter, message, _messagePackOptions);
 
         var written = bufferWriter.WrittenSpan;
+        if (_options.MaxMessageSize > 0 && written.Length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Serialized message size ({written.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
+
         if (written.Length > destination.Length)
         {
             throw new ArgumentException($"Destination buffer too small. Required: {written.Length}, Available: {destination.Length}");
@@ -280,6 +285,11 @@ public class ContractMessagePackSerializer(SerializationOptions? options = null,
         MessagePackSerializer.Serialize(bufferWriter, message, _messagePackOptions);
 
         var written = bufferWriter.WrittenSpan;
+        if (_options.MaxMessageSize > 0 && written.Length > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Serialized message size ({written.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
+
         if (written.Length > destination.Length)
         {
             throw new ArgumentException($"Destination buffer too small. Required: {written.Length}, Available: {destination.Length}");

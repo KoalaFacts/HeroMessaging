@@ -247,6 +247,37 @@ public class GeneratorBehaviorTests
         }
 
         [Fact]
+        public void SkipsOpenGenericHandlerClasses()
+        {
+            var generated = Generate(new HandlerRegistrationGenerator(), """
+                using System.Threading;
+                using System.Threading.Tasks;
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface ICommandHandler<TCommand>
+                    {
+                        Task HandleAsync(TCommand command, CancellationToken cancellationToken = default);
+                    }
+                }
+                namespace Sample
+                {
+                    public sealed class ConcreteCommand { }
+                    public sealed class GenericCommandHandler<T> : HeroMessaging.Abstractions.Handlers.ICommandHandler<T>
+                    {
+                        public Task HandleAsync(T command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                    public sealed class ConcreteCommandHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<ConcreteCommand>
+                    {
+                        public Task HandleAsync(ConcreteCommand command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                }
+                """);
+
+            Assert.Contains("ConcreteCommandHandler", generated);
+            Assert.DoesNotContain("GenericCommandHandler", generated);
+        }
+
+        [Fact]
         public void CommandRegistration_GeneratesKeyedDispatchWhenKeyedDiAvailable()
         {
             var generated = Generate(new HandlerRegistrationGenerator(), """

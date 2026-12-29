@@ -52,7 +52,7 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
         var classDecl = (ClassDeclarationSyntax)context.Node;
         var symbol = context.SemanticModel.GetDeclaredSymbol(classDecl);
 
-        if (symbol is null || symbol.IsAbstract) return null;
+        if (symbol is null || symbol.IsAbstract || symbol.TypeParameters.Length > 0) return null;
 
         // Check if implements any handler interface
         var handlerInterfaces = symbol.AllInterfaces

@@ -180,17 +180,22 @@ public class ProtobufMessageSerializer(
         _typeModel.Serialize(stream, message);
 
         var bytesWritten = (int)stream.Position;
+        if (_options.MaxMessageSize > 0 && bytesWritten > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Serialized message size ({bytesWritten} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
+
         if (bytesWritten > destination.Length)
         {
             throw new ArgumentException($"Destination buffer too small. Required: {bytesWritten}, Available: {destination.Length}");
         }
 
-        stream.Position = 0;
-#if NETSTANDARD2_0
-        stream.GetBuffer().AsSpan(0, bytesWritten).CopyTo(destination);
-#else
-        stream.Read(destination);
-#endif
+        if (!stream.TryGetBuffer(out var segment))
+        {
+            throw new InvalidOperationException("Serialized output buffer is unavailable.");
+        }
+
+        segment.AsSpan(0, bytesWritten).CopyTo(destination);
         return bytesWritten;
     }
     /// <summary>
@@ -228,8 +233,17 @@ public class ProtobufMessageSerializer(
         if (data.IsEmpty) return default!;
 
         EnsureMessageSize(data.Length);
-        using var stream = new MemoryStream(data.ToArray());
-        return _typeModel.Deserialize<T>(stream)!;
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+        try
+        {
+            data.CopyTo(rented);
+            using var stream = new MemoryStream(rented, 0, data.Length, writable: false);
+            return _typeModel.Deserialize<T>(stream)!;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+        }
     }
     /// <summary>
     /// Executes deserialize.
@@ -240,8 +254,17 @@ public class ProtobufMessageSerializer(
         if (data.IsEmpty) return null;
 
         EnsureMessageSize(data.Length);
-        using var stream = new MemoryStream(data.ToArray());
-        return _typeModel.Deserialize(stream, null, messageType);
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+        try
+        {
+            data.CopyTo(rented);
+            using var stream = new MemoryStream(rented, 0, data.Length, writable: false);
+            return _typeModel.Deserialize(stream, null, messageType);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+        }
     }
 
     private void EnsureMessageSize(int length)
@@ -406,17 +429,22 @@ public class TypedProtobufMessageSerializer(
         _typeModel.SerializeWithLengthPrefix(stream, message, typeof(T), PrefixStyle.Base128, 0);
 
         var bytesWritten = (int)stream.Position;
+        if (_options.MaxMessageSize > 0 && bytesWritten > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Serialized message size ({bytesWritten} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+        }
+
         if (bytesWritten > destination.Length)
         {
             throw new ArgumentException($"Destination buffer too small. Required: {bytesWritten}, Available: {destination.Length}");
         }
 
-        stream.Position = 0;
-#if NETSTANDARD2_0
-        stream.GetBuffer().AsSpan(0, bytesWritten).CopyTo(destination);
-#else
-        stream.Read(destination);
-#endif
+        if (!stream.TryGetBuffer(out var segment))
+        {
+            throw new InvalidOperationException("Serialized output buffer is unavailable.");
+        }
+
+        segment.AsSpan(0, bytesWritten).CopyTo(destination);
         return bytesWritten;
     }
     /// <summary>
@@ -454,14 +482,23 @@ public class TypedProtobufMessageSerializer(
         if (data.IsEmpty) return default!;
 
         EnsureMessageSize(data.Length);
-        using var stream = new MemoryStream(data.ToArray());
-
-        if (_options.IncludeTypeInformation)
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+        try
         {
-            Serializer.DeserializeWithLengthPrefix<string>(stream, PrefixStyle.Base128);
-        }
+            data.CopyTo(rented);
+            using var stream = new MemoryStream(rented, 0, data.Length, writable: false);
 
-        return (T?)_typeModel.DeserializeWithLengthPrefix(stream, null, typeof(T), PrefixStyle.Base128, 0)!;
+            if (_options.IncludeTypeInformation)
+            {
+                Serializer.DeserializeWithLengthPrefix<string>(stream, PrefixStyle.Base128);
+            }
+
+            return (T?)_typeModel.DeserializeWithLengthPrefix(stream, null, typeof(T), PrefixStyle.Base128, 0)!;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+        }
     }
     /// <summary>
     /// Executes deserialize.
@@ -472,21 +509,30 @@ public class TypedProtobufMessageSerializer(
         if (data.IsEmpty) return null;
 
         EnsureMessageSize(data.Length);
-        using var stream = new MemoryStream(data.ToArray());
-
-        if (_options.IncludeTypeInformation)
+        var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+        try
         {
-            // Read type information - SECURITY: Only allow registered types
-            var typeName = Serializer.DeserializeWithLengthPrefix<string>(stream, PrefixStyle.Base128);
-            var resolvedType = _typeRegistry.TryResolve(typeName);
-            if (resolvedType != null)
-            {
-                messageType = resolvedType;
-            }
-            // If type not in registry, fall back to the provided messageType (safe default)
-        }
+            data.CopyTo(rented);
+            using var stream = new MemoryStream(rented, 0, data.Length, writable: false);
 
-        return _typeModel.DeserializeWithLengthPrefix(stream, null, messageType, PrefixStyle.Base128, 0);
+            if (_options.IncludeTypeInformation)
+            {
+                // Read type information - SECURITY: Only allow registered types
+                var typeName = Serializer.DeserializeWithLengthPrefix<string>(stream, PrefixStyle.Base128);
+                var resolvedType = _typeRegistry.TryResolve(typeName);
+                if (resolvedType != null)
+                {
+                    messageType = resolvedType;
+                }
+                // If type not in registry, fall back to the provided messageType (safe default)
+            }
+
+            return _typeModel.DeserializeWithLengthPrefix(stream, null, messageType, PrefixStyle.Base128, 0);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+        }
     }
 
     private void EnsureMessageSize(int length)
