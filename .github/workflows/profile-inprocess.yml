@@ -11,14 +11,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: |
-            10.0.x
-            11.0.x
+            10.0.402
+            11.0.100
       - name: Verify diagnostic guards
         shell: pwsh
         run: |
@@ -31,9 +31,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Profile harness build failed.' }
           dotnet build tests/HeroMessaging.Benchmarks/Comparison/NativeTrace/HeroMessaging.NativeTraceBenchmarks.csproj -c Release -f net10.0 -warnaserror -o ./profile-analyzer
           if ($LASTEXITCODE -ne 0) { throw 'Native data validator build failed.' }
-          dotnet tool install dotnet-trace --tool-path "$env:RUNNER_TEMP/profile-tools"
+          dotnet tool install dotnet-trace --version 11.0.756701 --tool-path "$env:RUNNER_TEMP/profile-tools"
           if ($LASTEXITCODE -ne 0) { throw 'Trace tool installation failed.' }
-          dotnet tool install dotnet-symbol --tool-path "$env:RUNNER_TEMP/profile-tools"
+          dotnet tool install dotnet-symbol --version 11.0.756701 --tool-path "$env:RUNNER_TEMP/profile-tools"
           if ($LASTEXITCODE -ne 0) { throw 'Symbol tool installation failed.' }
           $runtime = Get-ChildItem "$env:DOTNET_ROOT/shared/Microsoft.NETCore.App" -Directory |
             Where-Object Name -Match '^10\.0\.\d+$' | Sort-Object { [Version]$_.Name } | Select-Object -Last 1
@@ -59,7 +59,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native profiling failed; no fallback or automatic retry.' }
       - name: Upload isolated-runner diagnostic evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: inprocess-native-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

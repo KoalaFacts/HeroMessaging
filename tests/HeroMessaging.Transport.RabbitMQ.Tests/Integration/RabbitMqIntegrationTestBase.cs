@@ -1,3 +1,4 @@
+using HeroMessaging.Tests.Shared;
 using DotNet.Testcontainers.Builders;
 using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Transport.RabbitMQ;
@@ -29,7 +30,7 @@ public abstract class RabbitMqIntegrationTestBase : IAsyncLifetime
         var host = Environment.GetEnvironmentVariable("RabbitMq__Host");
         if (string.IsNullOrWhiteSpace(host))
         {
-            _rabbitMqContainer = new RabbitMqBuilder("rabbitmq:3.13-management-alpine")
+            _rabbitMqContainer = new RabbitMqBuilder(TestContainerImages.RabbitMq)
                 .WithPortBinding(5672, true)
                 .WithCreateParameterModifier(parameters =>
                 {

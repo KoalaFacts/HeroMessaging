@@ -1,3 +1,4 @@
+using HeroMessaging.Tests.Shared;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Events;
@@ -29,7 +30,7 @@ public sealed class PostgreSqlRabbitMqInboxRecoveryTests : RabbitMqIntegrationTe
         var connectionString = Environment.GetEnvironmentVariable("PostgreSql__ConnectionString");
         if (string.IsNullOrWhiteSpace(connectionString))
         {
-            postgres = new PostgreSqlBuilder("postgres:17-alpine").WithPassword("postgres").Build();
+            postgres = new PostgreSqlBuilder(TestContainerImages.PostgreSql).WithPassword("postgres").Build();
             await postgres.StartAsync(cancellationToken);
             connectionString = postgres.GetConnectionString();
         }

@@ -1,3 +1,4 @@
+using HeroMessaging.Tests.Shared;
 using Testcontainers.MsSql;
 using Xunit;
 
@@ -24,7 +25,7 @@ public abstract class SqlServerIntegrationTestBase : IAsyncLifetime
         else
         {
             // Fall back to Testcontainers for local development
-            Container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest")
+            Container = new MsSqlBuilder(TestContainerImages.SqlServer)
                 .WithPassword("YourStrong@Passw0rd")
                 .Build();
 

@@ -1,3 +1,4 @@
+using HeroMessaging.Tests.Shared;
 using HeroMessaging.Abstractions.Sagas;
 using Microsoft.Extensions.Time.Testing;
 using Testcontainers.PostgreSql;
@@ -24,7 +25,7 @@ public class PostgreSqlSagaRepositoryTests : IAsyncLifetime
         var connectionString = Environment.GetEnvironmentVariable("PostgreSql__ConnectionString");
         if (string.IsNullOrEmpty(connectionString))
         {
-            _postgreSqlContainer = new PostgreSqlBuilder("postgres:17-alpine")
+            _postgreSqlContainer = new PostgreSqlBuilder(TestContainerImages.PostgreSql)
                 .WithPassword("postgres")
                 .Build();
 
