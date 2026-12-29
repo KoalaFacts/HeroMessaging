@@ -11,6 +11,13 @@ namespace HeroMessaging.Serialization.Json;
 /// <summary>
 /// JSON message serializer using System.Text.Json
 /// </summary>
+/// <remarks>
+/// The NativeAOT constructors (<see cref="JsonSerializerContext"/> and <see cref="IJsonTypeInfoResolver"/>) do not
+/// attach reflection-based converters such as <see cref="JsonStringEnumConverter"/> by default; configure enum or
+/// custom converters via <see cref="JsonSourceGenerationOptionsAttribute"/> or <see cref="JsonSerializerOptions"/>.
+/// Polymorphic serialization resolves metadata from the instance's concrete runtime type (so <c>JsonDerivedType</c>
+/// discriminator metadata on a base/interface type is not emitted when the runtime type differs from <c>T</c>).
+/// </remarks>
 public class JsonMessageSerializer : IMessageSerializer
 {
     private const int DefaultMaxDepth = 32;

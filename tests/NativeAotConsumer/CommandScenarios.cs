@@ -168,7 +168,7 @@ internal static class CommandScenarios
             Require(processor.GetMetrics().FailedCount == 0, "resolution errors precede processing metrics");
         }
 
-        // 10. Pre-canceled token ordering
+        // 10. Pre-canceled token ordering (void + response commands)
         using var preCanceled = new CancellationTokenSource();
         preCanceled.Cancel();
         var constructorFailure = new InvalidOperationException("constructor failure");
@@ -178,7 +178,20 @@ internal static class CommandScenarios
             new CommandState { ConstructorFailure = constructorFailure }).BuildServiceProvider())
         {
             await using var processor = new CommandProcessor(provider);
-            Require(ReferenceEquals(await Capture(processor.SendAsync(new ProbeResponseCommand("input"), preCanceled.Token)), constructorFailure), "constructor failure precedes cancellation");
+            Require(ReferenceEquals(await Capture(processor.SendAsync(new ProbeCommand("input"), preCanceled.Token)), constructorFailure), "void constructor failure precedes cancellation");
+            Require(ReferenceEquals(await Capture(processor.SendAsync(new ProbeResponseCommand("input"), preCanceled.Token)), constructorFailure), "response constructor failure precedes cancellation");
+        }
+        var voidCanceledState = new CommandState();
+        using (var provider = Services(
+            static (_, _) => throw new InvalidOperationException("canceled void handler invoked"),
+            static (_, _) => Task.FromResult("unused"),
+            voidCanceledState).BuildServiceProvider())
+        {
+            await using var processor = new CommandProcessor(provider);
+            var execution = processor.SendAsync(new ProbeCommand("input"), preCanceled.Token);
+            Require(await Capture(execution) is OperationCanceledException error && error.CancellationToken == preCanceled.Token && execution.IsCanceled,
+                "pre-canceled void request identity");
+            Require(voidCanceledState.Constructions == 1 && voidCanceledState.Calls == 0, "void resolve before cancellation but do not invoke");
         }
         var canceledState = new CommandState();
         using (var provider = Services(
@@ -234,10 +247,10 @@ internal static class CommandScenarios
             var second = await processor.SendAsync(responseCmd).WaitAsync(TimeSpan.FromSeconds(5));
             Require(responseCalls == 1 && first == "idem-resp:1" && second == "idem-resp:1", "idempotent response command returns cached value");
 
-            Require(store.StoredKeys.Any(k => k.Contains($":handler:{typeof(ProbeCommandHandler).Namespace}.{nameof(CommandScenarios)}+{nameof(ProbeCommandHandler)}", StringComparison.Ordinal)),
-                "void command idempotency key includes concrete handler type");
-            Require(store.StoredKeys.Any(k => k.Contains($":handler:{typeof(ProbeResponseCommandHandler).Namespace}.{nameof(CommandScenarios)}+{nameof(ProbeResponseCommandHandler)}", StringComparison.Ordinal)),
-                "response command idempotency key includes concrete handler type");
+            Require(store.StoredKeys.Contains($"idempotency:{voidCmd.MessageId}:handler:{typeof(ProbeCommandHandler).Namespace}.{nameof(CommandScenarios)}+{nameof(ProbeCommandHandler)}"),
+                "void command idempotency key includes exact MessageId and concrete handler type");
+            Require(store.StoredKeys.Contains($"idempotency:{responseCmd.MessageId}:handler:{typeof(ProbeResponseCommandHandler).Namespace}.{nameof(CommandScenarios)}+{nameof(ProbeResponseCommandHandler)}"),
+                "response command idempotency key includes exact MessageId and concrete handler type");
         }
 
         Console.WriteLine("COMMAND_SCENARIOS_PASS scenarios=12 success/error/cancellation/wrapper/disposal/value/distinct/override/scope/missing/constructor/precancel/provider/idempotency");
@@ -283,7 +296,13 @@ internal static class CommandScenarios
             return Execute(command, cancellationToken);
         }
         public void Dispose() => _state.Disposals++;
-        private static CommandState Initialize(CommandState? state) => state ?? new CommandState();
+        private static CommandState Initialize(CommandState? state)
+        {
+            state ??= new CommandState();
+            if (state.ConstructorFailure is not null) throw state.ConstructorFailure;
+            state.Constructions++;
+            return state;
+        }
     }
 
     internal sealed class ProbeResponseCommandHandler(Func<ProbeResponseCommand, CancellationToken, Task<string>> execute, CommandState? state = null) : ICommandHandler<ProbeResponseCommand, string>, IDisposable

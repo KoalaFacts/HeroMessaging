@@ -123,6 +123,19 @@ public sealed class PooledByteBufferWriterTests
         Assert.All(pool.Returns, entry => Assert.True(entry.ClearArray));
     }
 
+    [Fact]
+    public void OperationsAfterDispose_ThrowObjectDisposedException()
+    {
+        var writer = new PooledByteBufferWriter(16);
+        writer.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => writer.GetSpan(1));
+        Assert.Throws<ObjectDisposedException>(() => writer.GetMemory(1));
+        Assert.Throws<ObjectDisposedException>(() => writer.Advance(0));
+        // Repeated Dispose remains a safe no-op.
+        writer.Dispose();
+    }
+
     private sealed class RecordingArrayPool : ArrayPool<byte>
     {
         public List<(byte[] Array, bool ClearArray)> Returns { get; } = [];

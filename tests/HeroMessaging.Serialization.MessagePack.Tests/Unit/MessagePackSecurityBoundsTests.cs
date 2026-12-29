@@ -91,4 +91,27 @@ public sealed class MessagePackSecurityBoundsTests
         Assert.Throws<InvalidOperationException>(() =>
             contract.Deserialize(oversized.AsSpan(), typeof(BoundedPayload)));
     }
+
+    [Fact]
+    public void BothSerializers_SpanSerialize_EnforceMaxMessageSizeAndDestinationBounds()
+    {
+        var payload = new BoundedPayload { Text = "payload longer than sixteen bytes for bounds check" };
+        var limitedOptions = new SerializationOptions { MaxMessageSize = 16 };
+        var contractlessLimited = new MessagePackMessageSerializer(limitedOptions);
+        var contractLimited = new ContractMessagePackSerializer(limitedOptions);
+        var largeBuffer = new byte[256];
+
+        Assert.Throws<InvalidOperationException>(() => contractlessLimited.Serialize(payload, largeBuffer));
+        Assert.Throws<InvalidOperationException>(() => contractLimited.Serialize(payload, largeBuffer));
+
+        var tinyBuffer = new byte[2];
+        var contractless = new MessagePackMessageSerializer();
+        var contract = new ContractMessagePackSerializer();
+        Assert.Throws<ArgumentException>(() => contractless.Serialize(payload, tinyBuffer));
+        Assert.Throws<ArgumentException>(() => contract.Serialize(payload, tinyBuffer));
+        Assert.False(contractless.TrySerialize(payload, tinyBuffer, out var w1));
+        Assert.Equal(0, w1);
+        Assert.False(contract.TrySerialize(payload, tinyBuffer, out var w2));
+        Assert.Equal(0, w2);
+    }
 }

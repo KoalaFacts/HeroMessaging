@@ -387,4 +387,49 @@ public class GZipCompressionProviderTests
         var first = compressedResults[0];
         Assert.All(compressedResults, compressed => Assert.Equal(first, compressed));
     }
+
+    [Fact]
+    public async Task DecompressAsync_ExactMaxBoundarySucceeds_AndOneByteOverThrows()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var payload = new byte[1024];
+        for (var i = 0; i < payload.Length; i++)
+        {
+            payload[i] = (byte)(i & 0xFF);
+        }
+
+        var compressed = await _provider.CompressAsync(payload, CompressionLevel.Optimal, ct);
+
+        var exact = new GZipCompressionProvider(maxDecompressedSize: payload.Length);
+        var decoded = await exact.DecompressAsync(compressed, ct);
+        Assert.Equal(payload, decoded);
+
+        var oneTooSmall = new GZipCompressionProvider(maxDecompressedSize: payload.Length - 1);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await oneTooSmall.DecompressAsync(compressed, ct));
+    }
+
+    [Fact]
+    public void CompressAndDecompressSpan_RoundTrips_AndEnforcesBounds()
+    {
+        var source = Encoding.UTF8.GetBytes(new string('Z', 512));
+        var compressedBuffer = new byte[1024];
+        var compressedLength = _provider.Compress(source, compressedBuffer, CompressionLevel.Optimal);
+        Assert.True(compressedLength > 0);
+
+        var decompressedBuffer = new byte[512];
+        var decompressedLength = _provider.Decompress(compressedBuffer.AsSpan(0, compressedLength), decompressedBuffer);
+        Assert.Equal(source.Length, decompressedLength);
+        Assert.Equal(source, decompressedBuffer);
+
+        var tooSmall = new byte[128];
+        Assert.Throws<ArgumentException>(() =>
+            _provider.Decompress(compressedBuffer.AsSpan(0, compressedLength), tooSmall));
+        Assert.False(_provider.TryDecompress(compressedBuffer.AsSpan(0, compressedLength), tooSmall, out var failedWritten));
+        Assert.Equal(0, failedWritten);
+
+        var tinyLimit = new GZipCompressionProvider(maxDecompressedSize: 64);
+        Assert.Throws<InvalidOperationException>(() =>
+            tinyLimit.Decompress(compressedBuffer.AsSpan(0, compressedLength), new byte[512]));
+    }
 }

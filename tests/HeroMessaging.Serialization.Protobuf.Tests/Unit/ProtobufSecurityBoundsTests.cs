@@ -80,4 +80,31 @@ public sealed class ProtobufSecurityBoundsTests
         Assert.Throws<InvalidOperationException>(() =>
             typed.Deserialize(oversized.AsSpan(), typeof(BoundedProtoPayload)));
     }
+
+    [Fact]
+    public void ProtobufSerializers_SpanSerialize_EnforceMaxMessageSizeAndRoundTrip()
+    {
+        var payload = new BoundedProtoPayload { Text = "payload longer than sixteen bytes for protobuf bounds check" };
+        var limitedOptions = new SerializationOptions { MaxMessageSize = 16 };
+        var plainLimited = new ProtobufMessageSerializer(limitedOptions);
+        var typedLimited = new TypedProtobufMessageSerializer(limitedOptions);
+        var largeBuffer = new byte[512];
+
+        Assert.Throws<InvalidOperationException>(() => plainLimited.Serialize(payload, largeBuffer));
+        Assert.Throws<InvalidOperationException>(() => typedLimited.Serialize(payload, largeBuffer));
+
+        var plain = new ProtobufMessageSerializer();
+        var typed = new TypedProtobufMessageSerializer();
+        var plainWritten = plain.Serialize(payload, largeBuffer);
+        Assert.Equal(payload.Text, plain.Deserialize<BoundedProtoPayload>(largeBuffer.AsSpan(0, plainWritten)).Text);
+        Assert.Equal(payload.Text, Assert.IsType<BoundedProtoPayload>(plain.Deserialize(largeBuffer.AsSpan(0, plainWritten), typeof(BoundedProtoPayload))).Text);
+
+        var typedWritten = typed.Serialize(payload, largeBuffer);
+        Assert.Equal(payload.Text, typed.Deserialize<BoundedProtoPayload>(largeBuffer.AsSpan(0, typedWritten)).Text);
+        Assert.Equal(payload.Text, Assert.IsType<BoundedProtoPayload>(typed.Deserialize(largeBuffer.AsSpan(0, typedWritten), typeof(BoundedProtoPayload))).Text);
+
+        var tiny = new byte[2];
+        Assert.Throws<ArgumentException>(() => plain.Serialize(payload, tiny));
+        Assert.Throws<ArgumentException>(() => typed.Serialize(payload, tiny));
+    }
 }

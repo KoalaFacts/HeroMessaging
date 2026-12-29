@@ -1,12 +1,24 @@
+using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace HeroMessaging.NetStandardCompat.Tests;
+
+public sealed class NetStdTestPayload
+{
+    public string Text { get; set; } = string.Empty;
+    public int Number { get; set; }
+}
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true)]
+[JsonSerializable(typeof(NetStdTestPayload))]
+internal partial class NetStdTestJsonContext : JsonSerializerContext;
 
 [Trait("Category", "Unit")]
 public sealed class NetStandard20RuntimeCompatTests
@@ -16,7 +28,9 @@ public sealed class NetStandard20RuntimeCompatTests
         "HeroMessaging.Abstractions",
         "HeroMessaging.RingBuffer",
         "HeroMessaging",
-        "HeroMessaging.Security"
+        "HeroMessaging.Security",
+        "HeroMessaging.Serialization.Json",
+        "HeroMessaging.Serialization.MessagePack"
     ];
 
     private delegate void ThrowIfNullDelegate(object? argument, string? paramName);
@@ -240,6 +254,104 @@ public sealed class NetStandard20RuntimeCompatTests
         {
             context.Unload();
         }
+    }
+
+    [Fact]
+    public async Task SerializersAndCompression_NetStandard20_JsonMessagePackAndGZipWorkAtRuntime()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var context = new NetStandard20LoadContext();
+        try
+        {
+            var abstractionsAssembly = context.LoadNetStandard20Assembly("HeroMessaging.Abstractions");
+            var jsonAssembly = context.LoadNetStandard20Assembly("HeroMessaging.Serialization.Json");
+            var msgPackAssembly = context.LoadNetStandard20Assembly("HeroMessaging.Serialization.MessagePack");
+
+            // 1. GZipCompressionProvider async + bomb rejection
+            var gzipType = abstractionsAssembly.GetType("HeroMessaging.Abstractions.Serialization.GZipCompressionProvider", throwOnError: true)!;
+            var compressionLevelType = abstractionsAssembly.GetType("HeroMessaging.Abstractions.Configuration.CompressionLevel", throwOnError: true)!;
+            var optimalLevel = Enum.Parse(compressionLevelType, "Optimal");
+            var gzip = Activator.CreateInstance(gzipType, [1024])!;
+
+            var sampleBytes = Encoding.UTF8.GetBytes("netstandard2.0 pooled gzip compression test payload");
+            var compressAsync = gzipType.GetMethod("CompressAsync")!;
+            var decompressAsync = gzipType.GetMethod("DecompressAsync")!;
+            var compressed = await (ValueTask<byte[]>)compressAsync.Invoke(gzip, [sampleBytes, optimalLevel, ct])!;
+            var decompressed = await (ValueTask<byte[]>)decompressAsync.Invoke(gzip, [compressed, ct])!;
+            Assert.Equal(sampleBytes, decompressed);
+
+            // Create bomb > 1024 bytes
+            byte[] bomb;
+            using (var ms = new MemoryStream())
+            {
+                using (var gz = new GZipStream(ms, CompressionLevel.SmallestSize, leaveOpen: true))
+                {
+                    var raw = new byte[4096];
+                    gz.Write(raw, 0, raw.Length);
+                }
+
+                bomb = ms.ToArray();
+            }
+
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await (ValueTask<byte[]>)decompressAsync.Invoke(gzip, [bomb, ct])!);
+
+            // 2. JsonMessageSerializer (reflection ctor + JsonSerializerContext ctor + MaxMessageSize)
+            var serOptionsType = abstractionsAssembly.GetType("HeroMessaging.Abstractions.Serialization.SerializationOptions", throwOnError: true)!;
+            var limitedSerOptions = Activator.CreateInstance(serOptionsType)!;
+            serOptionsType.GetProperty("MaxMessageSize")!.SetValue(limitedSerOptions, 16);
+
+            var jsonSerType = jsonAssembly.GetType("HeroMessaging.Serialization.Json.JsonMessageSerializer", throwOnError: true)!;
+            var payload = new NetStdTestPayload { Text = "hello netstandard2.0", Number = 7 };
+
+            var compressionProviderType = abstractionsAssembly.GetType("HeroMessaging.Abstractions.Serialization.ICompressionProvider", throwOnError: true)!;
+            var jsonReflectionCtor = jsonSerType.GetConstructor([serOptionsType, typeof(System.Text.Json.JsonSerializerOptions), compressionProviderType])!;
+            var jsonReflection = jsonReflectionCtor.Invoke([null, null, null]);
+            var jsonBytes = await InvokeSerializeAsync(jsonSerType, jsonReflection, payload, ct);
+            var jsonDecoded = await InvokeDeserializeAsync(jsonSerType, jsonReflection, jsonBytes, ct);
+            Assert.Equal(payload.Text, jsonDecoded.Text);
+            Assert.Equal(payload.Number, jsonDecoded.Number);
+
+            var jsonContextCtor = jsonSerType.GetConstructor([typeof(JsonSerializerContext), serOptionsType, compressionProviderType])!;
+            var jsonAot = jsonContextCtor.Invoke([NetStdTestJsonContext.Default, null, null]);
+            var jsonAotBytes = await InvokeSerializeAsync(jsonSerType, jsonAot, payload, ct);
+            var jsonAotDecoded = await InvokeDeserializeAsync(jsonSerType, jsonAot, jsonAotBytes, ct);
+            Assert.Equal(payload.Text, jsonAotDecoded.Text);
+            Assert.Equal(payload.Number, jsonAotDecoded.Number);
+
+            var jsonLimited = jsonContextCtor.Invoke([NetStdTestJsonContext.Default, limitedSerOptions, null]);
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await InvokeSerializeAsync(jsonSerType, jsonLimited, payload, ct));
+
+            // 3. MessagePackMessageSerializer (round-trip + MaxMessageSize)
+            var msgPackSerType = msgPackAssembly.GetType("HeroMessaging.Serialization.MessagePack.MessagePackMessageSerializer", throwOnError: true)!;
+            var msgPack = Activator.CreateInstance(msgPackSerType, [null, null])!;
+            var mpBytes = await InvokeSerializeAsync(msgPackSerType, msgPack, payload, ct);
+            var mpDecoded = await InvokeDeserializeAsync(msgPackSerType, msgPack, mpBytes, ct);
+            Assert.Equal(payload.Text, mpDecoded.Text);
+            Assert.Equal(payload.Number, mpDecoded.Number);
+
+            var msgPackLimited = Activator.CreateInstance(msgPackSerType, [limitedSerOptions, null])!;
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+                await InvokeSerializeAsync(msgPackSerType, msgPackLimited, payload, ct));
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    private static ValueTask<byte[]> InvokeSerializeAsync(Type serializerType, object instance, NetStdTestPayload payload, CancellationToken ct) =>
+        (ValueTask<byte[]>)serializerType.GetMethod("SerializeAsync")!
+            .MakeGenericMethod(typeof(NetStdTestPayload))
+            .Invoke(instance, [payload, ct])!;
+
+    private static ValueTask<NetStdTestPayload> InvokeDeserializeAsync(Type serializerType, object instance, byte[] data, CancellationToken ct)
+    {
+        var method = serializerType.GetMethods(BindingFlags.Public | BindingFlags.Instance)
+            .Single(m => m.Name == "DeserializeAsync" && m.IsGenericMethodDefinition)
+            .MakeGenericMethod(typeof(NetStdTestPayload));
+        return (ValueTask<NetStdTestPayload>)method.Invoke(instance, [data, ct])!;
     }
 
     private sealed class NetStandard20LoadContext() : AssemblyLoadContext(isCollectible: true)

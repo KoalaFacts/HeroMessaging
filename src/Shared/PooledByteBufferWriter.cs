@@ -11,6 +11,7 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
     private const int DefaultInitialCapacity = 256;
     private readonly ArrayPool<byte> _pool;
     private byte[] _buffer;
+    private bool _disposed;
 
     public PooledByteBufferWriter(int initialCapacity = DefaultInitialCapacity)
         : this(ArrayPool<byte>.Shared, initialCapacity)
@@ -35,6 +36,11 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
 
     public void Advance(int count)
     {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(PooledByteBufferWriter));
+        }
+
         if (count < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(count));
@@ -50,12 +56,22 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
 
     public Memory<byte> GetMemory(int sizeHint = 0)
     {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(PooledByteBufferWriter));
+        }
+
         EnsureCapacity(sizeHint);
         return _buffer.AsMemory(WrittenCount);
     }
 
     public Span<byte> GetSpan(int sizeHint = 0)
     {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(PooledByteBufferWriter));
+        }
+
         EnsureCapacity(sizeHint);
         return _buffer.AsSpan(WrittenCount);
     }
@@ -93,6 +109,12 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         var buffer = _buffer;
         if (buffer.Length != 0)
         {

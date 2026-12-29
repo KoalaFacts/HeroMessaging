@@ -24,6 +24,10 @@
 	</ItemGroup>
 
 	<ItemGroup>
+		<Compile Include="..\Shared\PooledByteBufferWriter.cs" Link="Utilities\PooledByteBufferWriter.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
 	</ItemGroup>

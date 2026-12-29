@@ -10,6 +10,7 @@
 
 	<ItemGroup>
 		<PackageReference Include="BouncyCastle.Cryptography" />
+		<PackageReference Include="MessagePack" />
 		<PackageReference Include="Microsoft.Bcl.TimeProvider" />
 		<PackageReference Include="Microsoft.Extensions.DependencyInjection" />
 		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
@@ -22,6 +23,8 @@
 		<!-- Build netstandard2.0 targets without referencing their net8+ outputs at compile time. -->
 		<ProjectReference Include="..\..\src\HeroMessaging\HeroMessaging.csproj" ReferenceOutputAssembly="false" />
 		<ProjectReference Include="..\..\src\HeroMessaging.Security\HeroMessaging.Security.csproj" ReferenceOutputAssembly="false" />
+		<ProjectReference Include="..\..\src\HeroMessaging.Serialization.Json\HeroMessaging.Serialization.Json.csproj" ReferenceOutputAssembly="false" />
+		<ProjectReference Include="..\..\src\HeroMessaging.Serialization.MessagePack\HeroMessaging.Serialization.MessagePack.csproj" ReferenceOutputAssembly="false" />
 	</ItemGroup>
 
 </Project>
