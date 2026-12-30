@@ -47,12 +47,21 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
                classDecl.BaseList is not null;
     }
 
+    private static bool HasOpenGenericContainingType(INamedTypeSymbol symbol)
+    {
+        for (var parent = symbol.ContainingType; parent is not null; parent = parent.ContainingType)
+        {
+            if (parent.TypeParameters.Length > 0) return true;
+        }
+        return false;
+    }
+
     private static HandlerInfo? GetHandlerInfo(GeneratorSyntaxContext context)
     {
         var classDecl = (ClassDeclarationSyntax)context.Node;
         var symbol = context.SemanticModel.GetDeclaredSymbol(classDecl);
 
-        if (symbol is null || symbol.IsAbstract || symbol.TypeParameters.Length > 0) return null;
+        if (symbol is null || symbol.IsAbstract || symbol.TypeParameters.Length > 0 || HasOpenGenericContainingType(symbol)) return null;
 
         // Check if implements any handler interface
         var handlerInterfaces = symbol.AllInterfaces

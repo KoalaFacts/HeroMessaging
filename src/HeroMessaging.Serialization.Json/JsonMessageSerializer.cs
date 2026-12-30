@@ -193,7 +193,9 @@ public class JsonMessageSerializer : IMessageSerializer
         EnsureMessageSize(data.Length);
         var reader = new Utf8JsonReader(data, _readerOptions);
         var typeInfo = (JsonTypeInfo<T>)_jsonOptions.GetTypeInfo(typeof(T));
-        return JsonSerializer.Deserialize(ref reader, typeInfo)!;
+        var result = JsonSerializer.Deserialize(ref reader, typeInfo)!;
+        EnsureEndOfData(ref reader);
+        return result;
     }
     /// <summary>
     /// Executes deserialize.
@@ -206,7 +208,17 @@ public class JsonMessageSerializer : IMessageSerializer
         EnsureMessageSize(data.Length);
         var reader = new Utf8JsonReader(data, _readerOptions);
         var typeInfo = _jsonOptions.GetTypeInfo(messageType);
-        return JsonSerializer.Deserialize(ref reader, typeInfo);
+        var result = JsonSerializer.Deserialize(ref reader, typeInfo);
+        EnsureEndOfData(ref reader);
+        return result;
+    }
+
+    private static void EnsureEndOfData(ref Utf8JsonReader reader)
+    {
+        if (reader.Read())
+        {
+            throw new JsonException($"Unexpected trailing JSON token '{reader.TokenType}' after the end of the JSON value.");
+        }
     }
     /// <summary>
     /// Executes deserialize async.

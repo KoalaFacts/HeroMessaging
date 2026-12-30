@@ -278,6 +278,40 @@ public class GeneratorBehaviorTests
         }
 
         [Fact]
+        public void SkipsNonGenericHandlersNestedInsideOpenGenericTypes()
+        {
+            var generated = Generate(new HandlerRegistrationGenerator(), """
+                using System.Threading;
+                using System.Threading.Tasks;
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface ICommandHandler<TCommand>
+                    {
+                        Task HandleAsync(TCommand command, CancellationToken cancellationToken = default);
+                    }
+                }
+                namespace Sample
+                {
+                    public sealed class ConcreteCommand { }
+                    public sealed class Outer<T>
+                    {
+                        public sealed class NestedHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<ConcreteCommand>
+                        {
+                            public Task HandleAsync(ConcreteCommand command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        }
+                    }
+                    public sealed class TopLevelHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<ConcreteCommand>
+                    {
+                        public Task HandleAsync(ConcreteCommand command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                }
+                """);
+
+            Assert.Contains("TopLevelHandler", generated);
+            Assert.DoesNotContain("NestedHandler", generated);
+        }
+
+        [Fact]
         public void CommandRegistration_GeneratesKeyedDispatchWhenKeyedDiAvailable()
         {
             var generated = Generate(new HandlerRegistrationGenerator(), """
