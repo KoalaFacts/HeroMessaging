@@ -12,6 +12,18 @@ namespace HeroMessaging.Storage.SqlServer;
 /// </summary>
 public class SqlServerMessageStorage : IMessageStorage
 {
+    // SECURITY: Allowlist mapping valid column names to canonical SQL identifiers to prevent SQL injection in ORDER BY
+    private static readonly Dictionary<string, string> AllowedOrderByColumns = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Id"] = "Id",
+        ["MessageType"] = "MessageType",
+        ["Timestamp"] = "Timestamp",
+        ["CorrelationId"] = "CorrelationId",
+        ["Collection"] = "Collection",
+        ["ExpiresAt"] = "ExpiresAt",
+        ["CreatedAt"] = "CreatedAt"
+    };
+
     private readonly SqlServerStorageOptions _options;
     private readonly string _connectionString;
     private readonly JsonSerializerOptions _jsonOptions;
@@ -109,6 +121,27 @@ public class SqlServerMessageStorage : IMessageStorage
                     paramName);
             }
         }
+    }
+
+    /// <summary>
+    /// Validates that an ORDER BY column name is in the allowed whitelist.
+    /// SECURITY: Prevents SQL injection via ORDER BY clause.
+    /// </summary>
+    private static string ValidateOrderByColumn(string? columnName)
+    {
+        if (columnName is null)
+        {
+            return "Timestamp";
+        }
+
+        if (!AllowedOrderByColumns.TryGetValue(columnName, out var canonical))
+        {
+            throw new ArgumentException(
+                $"Invalid ORDER BY column '{columnName}'. Allowed columns: {string.Join(", ", AllowedOrderByColumns.Values)}",
+                nameof(columnName));
+        }
+
+        return canonical;
     }
 
     /// <summary>
@@ -252,6 +285,11 @@ public class SqlServerMessageStorage : IMessageStorage
 
     public async Task<IEnumerable<T>> QueryAsync<T>(MessageQuery query, CancellationToken cancellationToken = default) where T : IMessage
     {
+        if (query is null)
+            throw new ArgumentNullException(nameof(query));
+
+        var orderBy = ValidateOrderByColumn(query.OrderBy);
+
         await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
 
         using var connection = new SqlConnection(_connectionString);
@@ -279,7 +317,6 @@ public class SqlServerMessageStorage : IMessageStorage
         }
 
         var whereClause = string.Join(" AND ", whereClauses);
-        var orderBy = query.OrderBy ?? "Timestamp";
         var orderDirection = query.Ascending ? "ASC" : "DESC";
         var limit = query.Limit ?? 100;
         var offset = query.Offset ?? 0;
@@ -556,6 +593,11 @@ public class SqlServerMessageStorage : IMessageStorage
 
     public async Task<List<IMessage>> QueryAsync(MessageQuery query, CancellationToken cancellationToken = default)
     {
+        if (query is null)
+            throw new ArgumentNullException(nameof(query));
+
+        var orderBy = ValidateOrderByColumn(query.OrderBy);
+
         await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
 
         using var connection = new SqlConnection(_connectionString);
@@ -583,7 +625,6 @@ public class SqlServerMessageStorage : IMessageStorage
         }
 
         var whereClause = string.Join(" AND ", whereClauses);
-        var orderBy = query.OrderBy ?? "Timestamp";
         var orderDirection = query.Ascending ? "ASC" : "DESC";
         var limit = query.Limit ?? query.MaxResults;
         var offset = query.Offset ?? 0;

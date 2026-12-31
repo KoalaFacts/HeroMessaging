@@ -200,11 +200,18 @@ public sealed class AuthorizationPolicy
         if (roles.Length == 0)
             throw new ArgumentException("At least one role is required", nameof(roles));
 
+        var addedAny = false;
         foreach (var role in roles)
         {
             if (!string.IsNullOrWhiteSpace(role))
+            {
                 _requiredRoles.Add(role);
+                addedAny = true;
+            }
         }
+
+        if (!addedAny)
+            throw new ArgumentException("At least one non-whitespace role is required", nameof(roles));
 
         return this;
     }
@@ -217,18 +224,32 @@ public sealed class AuthorizationPolicy
         if (string.IsNullOrWhiteSpace(claimType))
             throw new ArgumentException("Claim type cannot be empty", nameof(claimType));
 
-        if (!_requiredClaims.ContainsKey(claimType))
-        {
-            _requiredClaims[claimType] = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        }
-
         if (allowedValues.Length > 0)
         {
+            var hasValidValue = false;
             foreach (var value in allowedValues)
             {
                 if (!string.IsNullOrWhiteSpace(value))
-                    _requiredClaims[claimType].Add(value);
+                {
+                    hasValidValue = true;
+                    break;
+                }
             }
+
+            if (!hasValidValue)
+                throw new ArgumentException("At least one non-whitespace claim value is required when allowed values are specified", nameof(allowedValues));
+        }
+
+        if (!_requiredClaims.TryGetValue(claimType, out var values))
+        {
+            values = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            _requiredClaims[claimType] = values;
+        }
+
+        foreach (var value in allowedValues)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+                values.Add(value);
         }
 
         return this;

@@ -18,14 +18,20 @@ public sealed partial class SupplyChainPinningTests
     [GeneratedRegex(@"@sha256:[0-9a-f]{64}")]
     private static partial Regex InlineImageDigestRegex();
 
+    [GeneratedRegex(@"^[^@\s]+@sha256:[0-9a-f]{64}$")]
+    private static partial Regex AnchoredImageDigestRegex();
+
     [GeneratedRegex(@"^\d+\.\d+\.\d+$")]
     private static partial Regex ExactSemVerRegex();
 
-    [GeneratedRegex(@"--version\s+\d+\.\d+\.\d+")]
+    [GeneratedRegex(@"--version\s+\d+\.\d+\.\d+(?=\s|$|[""';&|])")]
     private static partial Regex DotnetToolVersionRegex();
 
-    [GeneratedRegex(@"new\s+(PostgreSqlBuilder|MsSqlBuilder|RabbitMqBuilder)\s*\(([^)]*)\)|\.WithImage\s*\(([^)]*)\)")]
+    [GeneratedRegex(@"new\s+(PostgreSqlBuilder|MsSqlBuilder|RabbitMqBuilder|ContainerBuilder)\s*\(([^)]*)\)|\.WithImage\s*\(([^)]*)\)")]
     private static partial Regex TestcontainerImageRegex();
+
+    [GeneratedRegex(@"""([^""]*)""")]
+    private static partial Regex QuotedStringLiteralRegex();
 
     [GeneratedRegex(@"const\s+string\s+\w+\s*=\s*""([^""]+)""")]
     private static partial Regex StringConstRegex();
@@ -52,6 +58,7 @@ public sealed partial class SupplyChainPinningTests
     {
         var workflowsDir = Path.Combine(root, ".github", "workflows");
         return Directory.EnumerateFiles(workflowsDir, "*.yml", SearchOption.TopDirectoryOnly)
+            .Concat(Directory.EnumerateFiles(workflowsDir, "*.yaml", SearchOption.TopDirectoryOnly))
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase);
     }
 
@@ -121,6 +128,18 @@ public sealed partial class SupplyChainPinningTests
             "All workflow container images must be pinned to a SHA-256 digest:\n" + string.Join('\n', violations));
     }
 
+    private static string UnquoteMatched(string value)
+    {
+        if (value.Length >= 2 &&
+            ((value[0] == '"' && value[^1] == '"') ||
+             (value[0] == '\'' && value[^1] == '\'')))
+        {
+            return value[1..^1];
+        }
+
+        return value;
+    }
+
     [Fact]
     [Trait("Category", "Architecture")]
     public void Workflows_PinAllDotnetToolInstallsWithExplicitVersion()
@@ -137,7 +156,10 @@ public sealed partial class SupplyChainPinningTests
                 var trimmed = lines[i].Trim();
                 if (trimmed.StartsWith('#')) continue;
 
-                foreach (var segment in trimmed.Split("||"))
+                var hashIdx = trimmed.IndexOf('#');
+                if (hashIdx >= 0) trimmed = trimmed[..hashIdx].TrimEnd();
+
+                foreach (var segment in trimmed.Split(["||", "&&", ";", "|"], StringSplitOptions.None))
                 {
                     var command = segment.Trim();
                     if ((command.Contains("dotnet tool install", StringComparison.Ordinal) ||
@@ -168,6 +190,8 @@ public sealed partial class SupplyChainPinningTests
             var lines = File.ReadAllLines(file);
             var inDotnetBlock = false;
             var blockIndent = 0;
+            var blockStartLine = 0;
+            var blockHasEntries = false;
 
             for (var i = 0; i < lines.Length; i++)
             {
@@ -180,32 +204,58 @@ public sealed partial class SupplyChainPinningTests
                 {
                     if (indent > blockIndent)
                     {
-                        if (!ExactSemVerRegex().IsMatch(trimmed.Trim('"', '\'')))
+                        blockHasEntries = true;
+                        if (!ExactSemVerRegex().IsMatch(UnquoteMatched(trimmed)))
                         {
                             violations.Add($"{relative}:{i + 1}: non-exact dotnet-version '{trimmed}'");
                         }
                         continue;
                     }
 
+                    if (!blockHasEntries)
+                    {
+                        violations.Add($"{relative}:{blockStartLine}: empty dotnet-version block");
+                    }
                     inDotnetBlock = false;
                 }
 
-                if (trimmed == "dotnet-version: |")
+                if (Regex.IsMatch(trimmed, @"^dotnet-version:\s*\|[-+]?(\s+#.*)?$"))
                 {
                     inDotnetBlock = true;
                     blockIndent = indent;
+                    blockStartLine = i + 1;
+                    blockHasEntries = false;
+                    continue;
+                }
+
+                var dotnetMatch = Regex.Match(trimmed, @"^dotnet-version:\s*(.+)$");
+                if (dotnetMatch.Success)
+                {
+                    var dotnetValue = dotnetMatch.Groups[1].Value;
+                    var hashIdx = dotnetValue.IndexOf('#');
+                    if (hashIdx >= 0) dotnetValue = dotnetValue[..hashIdx];
+                    dotnetValue = UnquoteMatched(dotnetValue.Trim());
+                    if (!ExactSemVerRegex().IsMatch(dotnetValue))
+                    {
+                        violations.Add($"{relative}:{i + 1}: non-exact dotnet-version '{dotnetMatch.Groups[1].Value.Trim()}'");
+                    }
                     continue;
                 }
 
                 var nodeMatch = Regex.Match(trimmed, @"^node-version:\s*(.+)$");
                 if (nodeMatch.Success)
                 {
-                    var nodeVersion = nodeMatch.Groups[1].Value.Trim().Trim('"', '\'');
+                    var nodeVersion = UnquoteMatched(nodeMatch.Groups[1].Value.Trim());
                     if (!ExactSemVerRegex().IsMatch(nodeVersion))
                     {
                         violations.Add($"{relative}:{i + 1}: non-exact node-version '{nodeVersion}'");
                     }
                 }
+            }
+
+            if (inDotnetBlock && !blockHasEntries)
+            {
+                violations.Add($"{relative}:{blockStartLine}: empty dotnet-version block");
             }
         }
 
@@ -230,7 +280,7 @@ public sealed partial class SupplyChainPinningTests
         foreach (Match constant in constants)
         {
             var value = constant.Groups[1].Value;
-            if (!InlineImageDigestRegex().IsMatch(value))
+            if (!AnchoredImageDigestRegex().IsMatch(value))
             {
                 violations.Add($"tests/Shared/TestContainerImages.cs: unpinned image constant '{value}'");
             }
@@ -257,10 +307,18 @@ public sealed partial class SupplyChainPinningTests
                 {
                     violations.Add($"{relative}: parameterless container builder '{match.Value}' relies on implicit default image");
                 }
-                else if (!arg.Contains("TestContainerImages.", StringComparison.Ordinal) &&
-                         !InlineImageDigestRegex().IsMatch(arg))
+                else
                 {
-                    violations.Add($"{relative}: unpinned Testcontainers image '{match.Value}'");
+                    var literals = QuotedStringLiteralRegex().Matches(arg);
+                    var hasUnpinnedLiteral = literals.Cast<Match>()
+                        .Any(l => !AnchoredImageDigestRegex().IsMatch(l.Groups[1].Value));
+
+                    if (hasUnpinnedLiteral ||
+                        (!arg.Contains("TestContainerImages.", StringComparison.Ordinal) &&
+                         !InlineImageDigestRegex().IsMatch(arg)))
+                    {
+                        violations.Add($"{relative}: unpinned Testcontainers image '{match.Value}'");
+                    }
                 }
             }
         }

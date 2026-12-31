@@ -93,13 +93,15 @@ internal sealed class PooledByteBufferWriter : IBufferWriter<byte>, IDisposable
             return;
         }
 
-        int currentLength = _buffer.Length;
-        int growBy = Math.Max(sizeHint, currentLength);
-        int newSize = currentLength + growBy;
-        if ((uint)newSize > int.MaxValue)
+        const int maxBufferLength = 0x7FFFFFC7;
+        long required = (long)WrittenCount + sizeHint;
+        if (required > maxBufferLength)
         {
-            newSize = WrittenCount + sizeHint;
+            throw new OutOfMemoryException($"Requested buffer size ({required} bytes) exceeds maximum array length ({maxBufferLength} bytes).");
         }
+
+        long doubled = Math.Max(_buffer.Length * 2L, required);
+        int newSize = (int)Math.Min(doubled, maxBufferLength);
 
         var newBuffer = _pool.Rent(newSize);
         Buffer.BlockCopy(_buffer, 0, newBuffer, 0, WrittenCount);

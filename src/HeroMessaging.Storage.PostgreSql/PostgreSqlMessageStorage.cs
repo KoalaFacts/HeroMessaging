@@ -12,10 +12,16 @@ namespace HeroMessaging.Storage.PostgreSql;
 /// </summary>
 public class PostgreSqlMessageStorage : IMessageStorage
 {
-    // SECURITY: Whitelist of allowed column names for ORDER BY to prevent SQL injection
-    private static readonly HashSet<string> AllowedOrderByColumns = new(StringComparer.OrdinalIgnoreCase)
+    // SECURITY: Whitelist mapping valid column names to canonical identifiers for ORDER BY to prevent SQL injection
+    private static readonly Dictionary<string, string> AllowedOrderByColumns = new(StringComparer.OrdinalIgnoreCase)
     {
-        "id", "message_type", "timestamp", "correlation_id", "collection", "expires_at", "created_at"
+        ["id"] = "id",
+        ["message_type"] = "message_type",
+        ["timestamp"] = "timestamp",
+        ["correlation_id"] = "correlation_id",
+        ["collection"] = "collection",
+        ["expires_at"] = "expires_at",
+        ["created_at"] = "created_at"
     };
 
     private readonly PostgreSqlStorageOptions _options;
@@ -36,14 +42,19 @@ public class PostgreSqlMessageStorage : IMessageStorage
     /// </summary>
     private static string ValidateOrderByColumn(string? columnName)
     {
-        var column = columnName ?? "timestamp";
-        if (!AllowedOrderByColumns.Contains(column))
+        if (columnName is null)
+        {
+            return "timestamp";
+        }
+
+        if (!AllowedOrderByColumns.TryGetValue(columnName, out var canonical))
         {
             throw new ArgumentException(
-                $"Invalid ORDER BY column '{column}'. Allowed columns: {string.Join(", ", AllowedOrderByColumns)}",
+                $"Invalid ORDER BY column '{columnName}'. Allowed columns: {string.Join(", ", AllowedOrderByColumns.Values)}",
                 nameof(columnName));
         }
-        return column;
+
+        return canonical;
     }
     /// <summary>
     /// Initializes a new instance of the <see cref="PostgreSqlMessageStorage"/> class.
@@ -328,6 +339,11 @@ public class PostgreSqlMessageStorage : IMessageStorage
 
     public async Task<IEnumerable<T>> QueryAsync<T>(MessageQuery query, CancellationToken cancellationToken = default) where T : IMessage
     {
+        if (query is null)
+            throw new ArgumentNullException(nameof(query));
+
+        var orderBy = ValidateOrderByColumn(query.OrderBy);
+
         await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
 
         var connection = await GetConnectionAsync().ConfigureAwait(false);
@@ -357,7 +373,6 @@ public class PostgreSqlMessageStorage : IMessageStorage
             }
 
             var whereClause = string.Join(" AND ", whereClauses);
-            var orderBy = ValidateOrderByColumn(query.OrderBy);
             var orderDirection = query.Ascending ? "ASC" : "DESC";
             var limit = query.Limit ?? 100;
             var offset = query.Offset ?? 0;
@@ -622,6 +637,11 @@ public class PostgreSqlMessageStorage : IMessageStorage
 
     public async Task<List<IMessage>> QueryAsync(MessageQuery query, CancellationToken cancellationToken = default)
     {
+        if (query is null)
+            throw new ArgumentNullException(nameof(query));
+
+        var orderBy = ValidateOrderByColumn(query.OrderBy);
+
         await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
 
         using var connection = new NpgsqlConnection(_connectionString);
@@ -655,7 +675,6 @@ public class PostgreSqlMessageStorage : IMessageStorage
         }
 
         var whereClause = string.Join(" AND ", whereClauses);
-        var orderBy = ValidateOrderByColumn(query.OrderBy);
         var orderDirection = query.Ascending ? "ASC" : "DESC";
         var limit = query.Limit ?? query.MaxResults;
         var offset = query.Offset ?? 0;

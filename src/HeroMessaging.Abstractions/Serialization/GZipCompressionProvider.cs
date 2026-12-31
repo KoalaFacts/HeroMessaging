@@ -73,7 +73,7 @@ public class GZipCompressionProvider : ICompressionProvider
         }
 
         using var input = new MemoryStream(data, writable: false);
-        var initialCapacity = Math.Min(Math.Max(data.Length * 2, 256), Math.Min(_maxDecompressedSize, 65536));
+        var initialCapacity = (int)Math.Min(Math.Max(data.Length * 2L, 256L), Math.Min(_maxDecompressedSize, 65536));
         using var output = new PooledByteBufferWriter(initialCapacity);
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
 
@@ -219,9 +219,21 @@ public class GZipCompressionProvider : ICompressionProvider
             var readBuffer = ArrayPool<byte>.Shared.Rent(Math.Min(destination.Length == 0 ? 1 : destination.Length, 81920));
             try
             {
-                while (totalRead < destination.Length &&
-                    (bytesRead = gzip.Read(readBuffer, 0, Math.Min(readBuffer.Length, destination.Length - totalRead))) > 0)
+                while (totalRead < destination.Length)
                 {
+                    var remainingAllowed = (int)Math.Min(destination.Length - totalRead, (_maxDecompressedSize - (long)totalRead) + 1L);
+                    if (remainingAllowed <= 0)
+                    {
+                        break;
+                    }
+
+                    var maxRead = Math.Min(readBuffer.Length, remainingAllowed);
+                    bytesRead = gzip.Read(readBuffer, 0, maxRead);
+                    if (bytesRead <= 0)
+                    {
+                        break;
+                    }
+
                     readBuffer.AsSpan(0, bytesRead).CopyTo(destination[totalRead..]);
                     totalRead += bytesRead;
                     if (totalRead > _maxDecompressedSize)
@@ -236,8 +248,15 @@ public class GZipCompressionProvider : ICompressionProvider
                 ArrayPool<byte>.Shared.Return(readBuffer, clearArray: true);
             }
 #else
-            while ((bytesRead = gzip.Read(destination[totalRead..])) > 0)
+            while (totalRead < destination.Length)
             {
+                var maxRead = (int)Math.Min(destination.Length - totalRead, (_maxDecompressedSize - (long)totalRead) + 1L);
+                bytesRead = gzip.Read(destination.Slice(totalRead, maxRead));
+                if (bytesRead <= 0)
+                {
+                    break;
+                }
+
                 totalRead += bytesRead;
                 if (totalRead > _maxDecompressedSize)
                 {
@@ -249,6 +268,12 @@ public class GZipCompressionProvider : ICompressionProvider
 
             if (totalRead == destination.Length && gzip.ReadByte() >= 0)
             {
+                if (totalRead >= _maxDecompressedSize)
+                {
+                    throw new InvalidOperationException(
+                        $"Decompressed data exceeds maximum allowed size of {_maxDecompressedSize} bytes.");
+                }
+
                 throw new ArgumentException("Destination buffer too small.", nameof(destination));
             }
 
