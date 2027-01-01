@@ -1,5 +1,7 @@
 using System.Reflection;
 using HeroMessaging.Abstractions.Commands;
+using HeroMessaging.Abstractions.Configuration;
+using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Handlers;
 using HeroMessaging.Abstractions.Queries;
 using HeroMessaging.Processing;
@@ -323,6 +325,112 @@ public sealed class ZeroAllocationHotPathTests
         var qryResult = await qryProcessor.SendAsync(new PingQuery(), ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Equal("recovered", qryResult);
         Assert.Equal(1, qryProcessor.GetMetrics().ProcessedCount);
+    }
+
+    [Fact]
+    public async Task HeroMessagingService_SendCommandAndQuery_ZeroAllocationsOnSyncSuccess()
+    {
+        using var provider = new ServiceCollection()
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton<ICommandHandler<PingCommand>, PingCommandHandler>()
+            .AddSingleton<ICommandHandler<PingResponseCommand, string>, PingResponseCommandHandler>()
+            .AddSingleton<IQueryHandler<PingQuery, string>, PingQueryHandler>()
+            .BuildServiceProvider();
+        await using var cmdProcessor = new CommandProcessor(provider);
+        await using var qryProcessor = new QueryProcessor(provider);
+        await using var eventBus = new EventBus(provider, Microsoft.Extensions.Logging.Abstractions.NullLogger<EventBus>.Instance);
+        var service = new HeroMessagingService(cmdProcessor, qryProcessor, eventBus, TimeProvider.System);
+        var command = new PingCommand();
+        var responseCommand = new PingResponseCommand();
+        var query = new PingQuery();
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            await service.SendAsync(command, CancellationToken.None);
+            _ = await service.SendAsync(responseCommand, CancellationToken.None);
+            _ = await service.SendAsync(query, CancellationToken.None);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            Assert.True(service.SendAsync(command, CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(service.SendAsync(responseCommand, CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(service.SendAsync(query, CancellationToken.None).IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+        var metrics = service.GetMetrics();
+        Assert.Equal((WarmupIterations + MeasuredIterations) * 2, metrics.CommandsSent);
+        Assert.Equal(WarmupIterations + MeasuredIterations, metrics.QueriesSent);
+    }
+
+    [Fact]
+    public async Task EventBus_CachedPipelineAndSyncPublish_DispatchesAllEventsCleanly()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var counter = new CountingEventHandler(WarmupIterations);
+        using var provider = new ServiceCollection()
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton<IEventHandler<PingEvent>>(counter)
+            .BuildServiceProvider();
+        await using var eventBus = new EventBus(
+            provider,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<EventBus>.Instance,
+            new EventBusOptions { BoundedCapacity = 4096 });
+        var @event = new PingEvent();
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(eventBus.PublishAsync(@event, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        await counter.Completed.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        counter.Reset(MeasuredIterations);
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            Assert.True(eventBus.PublishAsync(@event, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        await counter.Completed.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Equal(WarmupIterations + MeasuredIterations, eventBus.GetMetrics().PublishedCount);
+        Assert.Equal(0, eventBus.GetMetrics().FailedCount);
+    }
+
+    private sealed class PingEvent : IEvent
+    {
+        public Guid MessageId { get; } = Guid.NewGuid();
+        public DateTimeOffset Timestamp { get; } = DateTimeOffset.UnixEpoch;
+        public string? CorrelationId => null;
+        public string? CausationId => null;
+        public Dictionary<string, object>? Metadata => null;
+    }
+
+    private sealed class CountingEventHandler(int target) : IEventHandler<PingEvent>
+    {
+        private int _target = target;
+        private int _count;
+        private TaskCompletionSource _tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Completed => _tcs.Task;
+
+        public void Reset(int target)
+        {
+            _target = target;
+            Volatile.Write(ref _count, 0);
+            _tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        public Task HandleAsync(PingEvent message, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _count) == _target)
+            {
+                _tcs.TrySetResult();
+            }
+
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class PingCommand : ICommand

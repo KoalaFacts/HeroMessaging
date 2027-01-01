@@ -24,7 +24,12 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     private readonly List<Func<IMessageProcessor, IMessageProcessor>> _decorators = [];
     private HandlerScopedIdempotencyPolicy? _scopedIdempotencyPolicy;
     private CommitDeferredIdempotencyStore? _deferredIdempotencyStore;
+    private TimeProvider? _timeProvider;
+    private ILogger<LoggingDecorator>? _loggingLogger;
+    private ILogger<CorrelationContextDecorator>? _correlationLogger;
+    private ILogger<RetryDecorator>? _retryLogger;
 
+    private TimeProvider GetTimeProvider() => _timeProvider ??= _serviceProvider.GetRequiredService<TimeProvider>();
 
     /// <summary>
     /// Add logging to the pipeline
@@ -33,10 +38,9 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     {
         _decorators.Add(processor =>
         {
-            var logger = _serviceProvider.GetService<ILogger<LoggingDecorator>>()
+            var logger = _loggingLogger ??= _serviceProvider.GetService<ILogger<LoggingDecorator>>()
                 ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<LoggingDecorator>.Instance;
-            var timeProvider = _serviceProvider.GetRequiredService<TimeProvider>();
-            return new LoggingDecorator(processor, logger, timeProvider, successLevel, logPayload);
+            return new LoggingDecorator(processor, logger, GetTimeProvider(), successLevel, logPayload);
         });
         return this;
     }
@@ -124,10 +128,9 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     {
         _decorators.Add(processor =>
         {
-            var logger = _serviceProvider.GetService<ILogger<RetryDecorator>>()
+            var logger = _retryLogger ??= _serviceProvider.GetService<ILogger<RetryDecorator>>()
                 ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<RetryDecorator>.Instance;
-            var timeProvider = _serviceProvider.GetRequiredService<TimeProvider>();
-            return new RetryDecorator(processor, logger, timeProvider, retryPolicy);
+            return new RetryDecorator(processor, logger, GetTimeProvider(), retryPolicy);
         });
         return this;
     }
@@ -195,7 +198,7 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     {
         _decorators.Add(processor =>
         {
-            var logger = _serviceProvider.GetService<ILogger<CorrelationContextDecorator>>()
+            var logger = _correlationLogger ??= _serviceProvider.GetService<ILogger<CorrelationContextDecorator>>()
                 ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<CorrelationContextDecorator>.Instance;
             return new CorrelationContextDecorator(processor, logger);
         });
@@ -285,11 +288,29 @@ public class CoreMessageProcessor(Func<IMessage, ProcessingContext, Cancellation
     /// </summary>
 
 
-    public async ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
+    public ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
     {
         try
         {
-            await _processFunc(message, context, cancellationToken);
+            var pending = _processFunc(message, context, cancellationToken);
+            if (pending.IsCompletedSuccessfully)
+            {
+                return new ValueTask<ProcessingResult>(ProcessingResult.Successful());
+            }
+
+            return CompleteAsync(pending);
+        }
+        catch (Exception ex)
+        {
+            return new ValueTask<ProcessingResult>(ProcessingResult.Failed(ex));
+        }
+    }
+
+    private static async ValueTask<ProcessingResult> CompleteAsync(ValueTask pending)
+    {
+        try
+        {
+            await pending.ConfigureAwait(false);
             return ProcessingResult.Successful();
         }
         catch (Exception ex)

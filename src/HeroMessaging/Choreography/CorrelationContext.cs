@@ -40,6 +40,34 @@ public static class CorrelationContext
         return new CorrelationScope(previousState);
     }
 
+    internal static Scope BeginStructScope(string? correlationId, string messageId)
+    {
+        var previousState = Current;
+        Current = new CorrelationState(correlationId, messageId);
+        return new Scope(previousState);
+    }
+
+    internal struct Scope : IDisposable
+    {
+        private readonly CorrelationState? _previousState;
+        private bool _disposed;
+
+        internal Scope(CorrelationState? previousState)
+        {
+            _previousState = previousState;
+            _disposed = false;
+        }
+
+        public void Dispose()
+        {
+            if (!_disposed)
+            {
+                Current = _previousState;
+                _disposed = true;
+            }
+        }
+    }
+
     /// <summary>
     /// Creates a correlation context scope from a message
     /// </summary>

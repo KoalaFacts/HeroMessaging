@@ -127,4 +127,74 @@ public sealed class CryptoSecurityAndZeroAllocTests
 
         Assert.Equal(0, allocated);
     }
+
+    [Fact]
+    public void AesGcmSpanEncryptAndDecrypt_AllocateZeroBytesInSteadyState()
+    {
+        using var encryptor = AesGcmMessageEncryptor.CreateWithRandomKey();
+        var context = new SecurityContext(TimeProvider.System);
+        var plaintext = Encoding.UTF8.GetBytes("zero-allocation aes-gcm hot path payload");
+        var ciphertext = new byte[plaintext.Length];
+        var decrypted = new byte[plaintext.Length];
+        var iv = new byte[encryptor.IVSize];
+        var tag = new byte[encryptor.TagSize];
+
+        for (var i = 0; i < 64; i++)
+        {
+            encryptor.Encrypt(plaintext, ciphertext, iv, tag, context);
+            encryptor.Decrypt(ciphertext, iv, tag, decrypted, context);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++)
+        {
+            var encryptedLen = encryptor.Encrypt(plaintext, ciphertext, iv, tag, context);
+            var decryptedLen = encryptor.Decrypt(ciphertext, iv, tag, decrypted, context);
+            if (encryptedLen != plaintext.Length || decryptedLen != plaintext.Length)
+            {
+                throw new InvalidOperationException("Unexpected AES-GCM byte count.");
+            }
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+        Assert.Equal(plaintext, decrypted);
+    }
+
+    [Fact]
+    public async Task AesGcm_ConcurrentEncryptDecryptAndDispose_IsThreadSafe()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var encryptor = AesGcmMessageEncryptor.CreateWithRandomKey();
+        var context = new SecurityContext(TimeProvider.System);
+        var plaintext = Encoding.UTF8.GetBytes("concurrent pooled aes-gcm payload");
+
+        var tasks = Enumerable.Range(0, 16).Select(async _ =>
+        {
+            var ciphertext = new byte[plaintext.Length];
+            var decrypted = new byte[plaintext.Length];
+            var iv = new byte[encryptor.IVSize];
+            var tag = new byte[encryptor.TagSize];
+
+            for (var i = 0; i < 100; i++)
+            {
+                encryptor.Encrypt(plaintext, ciphertext, iv, tag, context);
+                encryptor.Decrypt(ciphertext, iv, tag, decrypted, context);
+                Assert.Equal(plaintext, decrypted);
+            }
+
+            var encrypted = await encryptor.EncryptAsync(plaintext, context, ct);
+            var roundTrip = await encryptor.DecryptAsync(encrypted, context, ct);
+            Assert.Equal(plaintext, roundTrip);
+        });
+
+        await Task.WhenAll(tasks);
+
+        encryptor.Dispose();
+        encryptor.Dispose();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => encryptor.EncryptAsync(plaintext, context, ct));
+        Assert.Throws<ObjectDisposedException>(() =>
+            encryptor.Encrypt(plaintext, new byte[plaintext.Length], new byte[encryptor.IVSize], new byte[encryptor.TagSize], context));
+    }
 }

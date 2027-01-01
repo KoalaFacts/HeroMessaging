@@ -102,6 +102,7 @@ internal static class CryptoCompat
 #endif
     }
 
+#if NETSTANDARD2_0
     public static void EncryptAesGcm(
         byte[] key,
         int tagSizeBytes,
@@ -110,7 +111,6 @@ internal static class CryptoCompat
         Span<byte> ciphertext,
         Span<byte> tag)
     {
-#if NETSTANDARD2_0
         var cipher = new GcmBlockCipher(new AesEngine());
         var parameters = new AeadParameters(new KeyParameter(key), tagSizeBytes * 8, nonce.ToArray());
         cipher.Init(true, parameters);
@@ -118,18 +118,10 @@ internal static class CryptoCompat
         var input = plaintext.ToArray();
         var output = new byte[cipher.GetOutputSize(input.Length)];
         int len = cipher.ProcessBytes(input, 0, input.Length, output, 0);
-        len += cipher.DoFinal(output, len);
+        cipher.DoFinal(output, len);
 
         output.AsSpan(0, input.Length).CopyTo(ciphertext);
         output.AsSpan(input.Length, tagSizeBytes).CopyTo(tag);
-#else
-#if NET8_0_OR_GREATER
-        using var aes = new AesGcm(key, tagSizeBytes);
-#else
-        using var aes = new AesGcm(key);
-#endif
-        aes.Encrypt(nonce, plaintext, ciphertext, tag);
-#endif
     }
 
     public static void DecryptAesGcm(
@@ -140,7 +132,6 @@ internal static class CryptoCompat
         ReadOnlySpan<byte> tag,
         Span<byte> plaintext)
     {
-#if NETSTANDARD2_0
         try
         {
             var cipher = new GcmBlockCipher(new AesEngine());
@@ -161,13 +152,6 @@ internal static class CryptoCompat
         {
             throw new CryptographicException("Authentication tag mismatch during AES-GCM decryption.", ex);
         }
-#else
-#if NET8_0_OR_GREATER
-        using var aes = new AesGcm(key, tagSizeBytes);
-#else
-        using var aes = new AesGcm(key);
-#endif
-        aes.Decrypt(nonce, ciphertext, tag, plaintext);
-#endif
     }
+#endif
 }
