@@ -312,6 +312,55 @@ public class GeneratorBehaviorTests
         }
 
         [Fact]
+        public void SkipsPrivateNestedHandlerClasses()
+        {
+            var generated = Generate(new HandlerRegistrationGenerator(), """
+                using System.Threading;
+                using System.Threading.Tasks;
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface IEventHandler<TEvent>
+                    {
+                        Task HandleAsync(TEvent @event, CancellationToken cancellationToken = default);
+                    }
+                }
+                namespace Sample
+                {
+                    public sealed class ProbeEvent { }
+                    internal static class Container
+                    {
+                        private sealed class PrivateNestedHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                        {
+                            public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        }
+
+                        internal sealed class InternalNestedHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                        {
+                            public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        }
+
+                        private sealed class PrivateOuter
+                        {
+                            public sealed class PublicInsidePrivateHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                            {
+                                public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                            }
+                        }
+                    }
+                    public sealed class TopLevelEventHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                    {
+                        public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                }
+                """);
+
+            Assert.Contains("TopLevelEventHandler", generated);
+            Assert.Contains("InternalNestedHandler", generated);
+            Assert.DoesNotContain("PrivateNestedHandler", generated);
+            Assert.DoesNotContain("PublicInsidePrivateHandler", generated);
+        }
+
+        [Fact]
         public void CommandRegistration_GeneratesKeyedDispatchWhenKeyedDiAvailable()
         {
             var generated = Generate(new HandlerRegistrationGenerator(), """
@@ -396,6 +445,98 @@ public class GeneratorBehaviorTests
                 new[] { "System.Private.CoreLib.dll", "System.Runtime.dll", "netstandard.dll" }
                     .Contains(Path.GetFileName(reference.Display), StringComparer.Ordinal));
             var compilation = CSharpCompilation.Create("LegacyDiCommandProbe", [CSharpSyntaxTree.ParseText(source, cancellationToken: TestContext.Current.CancellationToken)], references,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            var driver = CSharpGeneratorDriver.Create(new HandlerRegistrationGenerator().AsSourceGenerator());
+            driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics, TestContext.Current.CancellationToken);
+            Assert.DoesNotContain(diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+            using var bytes = new MemoryStream();
+            var result = output.Emit(bytes, cancellationToken: TestContext.Current.CancellationToken);
+            Assert.True(result.Success, string.Join("\n", result.Diagnostics));
+            var assembly = System.Reflection.Assembly.Load(bytes.ToArray());
+            var method = assembly.GetType("Sample.Probe", throwOnError: true)!.GetMethod("Run")!;
+            Assert.Equal(2, Assert.IsType<int>(method.Invoke(null, null)));
+        }
+
+        [Fact]
+        public void EventRegistration_GeneratesDeduplicatedKeyedSingletonDispatchWhenKeyedDiAvailable()
+        {
+            var generated = Generate(new HandlerRegistrationGenerator(), """
+                using System.Threading;
+                using System.Threading.Tasks;
+                namespace Microsoft.Extensions.DependencyInjection
+                {
+                    public interface IKeyedServiceProvider { }
+                }
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface IEventHandler<TEvent>
+                    {
+                        Task HandleAsync(TEvent @event, CancellationToken cancellationToken = default);
+                    }
+                }
+                namespace Sample
+                {
+                    public sealed class OrderCreated { }
+                    public sealed class FirstHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<OrderCreated>
+                    {
+                        public Task HandleAsync(OrderCreated @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                    public sealed class SecondHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<OrderCreated>
+                    {
+                        public Task HandleAsync(OrderCreated @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                }
+                """);
+
+            Assert.Contains("FirstHandler", generated);
+            Assert.Contains("SecondHandler", generated);
+            Assert.Contains("services.AddKeyedSingleton(", generated);
+            Assert.Contains("(typeof(global::HeroMessaging.Abstractions.Handlers.IEventHandler<>), typeof(global::Sample.OrderCreated)),", generated);
+            var occurrences = generated.Split("services.AddKeyedSingleton(").Length - 1;
+            Assert.Equal(1, occurrences);
+        }
+
+        [Fact]
+        public void EventRegistration_CompilesAndRunsWithoutKeyedDependencyInjection()
+        {
+            const string source = """
+                namespace Microsoft.Extensions.DependencyInjection
+                {
+                    public interface IServiceCollection { }
+                    public sealed class ServiceCollection : IServiceCollection { public int Count; }
+                    public static class Extensions
+                    {
+                        public static IServiceCollection AddTransient(this IServiceCollection services, System.Type service, System.Type implementation)
+                        {
+                            ((ServiceCollection)services).Count++;
+                            return services;
+                        }
+                    }
+                }
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface IEventHandler<TEvent> { }
+                }
+                namespace Sample
+                {
+                    public sealed class OrderCreated { }
+                    public sealed class FirstHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<OrderCreated> { }
+                    public sealed class SecondHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<OrderCreated> { }
+                    public static class Probe
+                    {
+                        public static int Run()
+                        {
+                            var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+                            GeneratedHandlerRegistrationExtensions.AddGeneratedHandlers(services);
+                            return services.Count;
+                        }
+                    }
+                }
+                """;
+            var references = References.Where(reference => reference.Display is not null &&
+                new[] { "System.Private.CoreLib.dll", "System.Runtime.dll", "netstandard.dll" }
+                    .Contains(Path.GetFileName(reference.Display), StringComparer.Ordinal));
+            var compilation = CSharpCompilation.Create("LegacyDiEventProbe", [CSharpSyntaxTree.ParseText(source, cancellationToken: TestContext.Current.CancellationToken)], references,
                 new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
             var driver = CSharpGeneratorDriver.Create(new HandlerRegistrationGenerator().AsSourceGenerator());
             driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics, TestContext.Current.CancellationToken);

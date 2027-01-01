@@ -56,12 +56,24 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
         return false;
     }
 
+    private static bool IsAccessibleToGeneratedExtension(INamedTypeSymbol symbol)
+    {
+        for (var current = symbol; current is not null; current = current.ContainingType)
+        {
+            if (current.IsFileLocal) return false;
+
+            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+                return false;
+        }
+        return true;
+    }
+
     private static HandlerInfo? GetHandlerInfo(GeneratorSyntaxContext context)
     {
         var classDecl = (ClassDeclarationSyntax)context.Node;
         var symbol = context.SemanticModel.GetDeclaredSymbol(classDecl);
 
-        if (symbol is null || symbol.IsAbstract || symbol.TypeParameters.Length > 0 || HasOpenGenericContainingType(symbol)) return null;
+        if (symbol is null || symbol.IsAbstract || symbol.TypeParameters.Length > 0 || HasOpenGenericContainingType(symbol) || !IsAccessibleToGeneratedExtension(symbol)) return null;
 
         // Check if implements any handler interface
         var handlerInterfaces = symbol.AllInterfaces
@@ -106,6 +118,15 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
                         Interface = i.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                         Query = i.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                         Response = i.TypeArguments[1].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                    })],
+            Events = !supportsKeyedDi
+                ? []
+                : [.. handlerInterfaces.Where(i => i.Name == "IEventHandler" && i.Arity == 1 &&
+                        i.ContainingNamespace.ToDisplayString() == "HeroMessaging.Abstractions.Handlers")
+                    .Select(i => new EventInfo
+                    {
+                        Interface = i.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                        Event = i.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
                     })]
         };
     }
@@ -185,6 +206,24 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
             }
         }
 
+        var registeredEvents = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        foreach (var handler in handlers)
+        {
+            if (handler is null) continue;
+
+            foreach (var evt in handler.Events)
+            {
+                if (!registeredEvents.Add(evt.Event)) continue;
+
+                sb.AppendLine("        services.AddKeyedSingleton(");
+                sb.AppendLine($"            (typeof(global::HeroMessaging.Abstractions.Handlers.IEventHandler<>), typeof({evt.Event})),");
+                sb.AppendLine("            global::System.Tuple.Create<global::System.Func<global::System.IServiceProvider, global::System.Collections.Generic.IEnumerable<object>>, global::System.Type, global::System.Func<object, object, global::System.Threading.CancellationToken, global::System.Threading.Tasks.Task>>(");
+                sb.AppendLine($"                static provider => provider.GetServices<{evt.Interface}>(),");
+                sb.AppendLine($"                typeof({evt.Interface}),");
+                sb.AppendLine($"                static (h, message, token) => (({evt.Interface})h).HandleAsync(({evt.Event})message, token)));");
+            }
+        }
+
         sb.AppendLine();
         sb.AppendLine("        return services;");
         sb.AppendLine("    }");
@@ -202,6 +241,13 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
         public CommandInfo[] Commands { get; set; } = [];
         public ResponseCommandInfo[] ResponseCommands { get; set; } = [];
         public QueryInfo[] Queries { get; set; } = [];
+        public EventInfo[] Events { get; set; } = [];
+    }
+
+    private class EventInfo
+    {
+        public string Interface { get; set; } = string.Empty;
+        public string Event { get; set; } = string.Empty;
     }
 
     private class CommandInfo

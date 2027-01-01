@@ -23,9 +23,7 @@ public class CorrelationContextDecorator(
         ProcessingContext context,
         CancellationToken cancellationToken = default)
     {
-        var messageId = message.MessageId.ToString();
-        var correlationId = string.IsNullOrEmpty(message.CorrelationId) ? messageId : message.CorrelationId;
-        var correlationScope = CorrelationContext.BeginStructScope(correlationId, messageId);
+        var correlationScope = CorrelationContext.BeginMessageScope(message);
         ValueTask<ProcessingResult> pending;
         try
         {
@@ -36,16 +34,11 @@ public class CorrelationContextDecorator(
                     message.CorrelationId,
                     message.CausationId);
 
-            // Add correlation information to processing context metadata using builder to avoid intermediate trees.
-            var metadataBuilder = context.Metadata.ToBuilder();
-            metadataBuilder["CorrelationId"] = message.CorrelationId ?? messageId;
-            metadataBuilder["CausationId"] = message.CausationId ?? string.Empty;
-            metadataBuilder["MessageId"] = messageId;
-
-            var enrichedContext = context with
-            {
-                Metadata = metadataBuilder.ToImmutable()
-            };
+            // Attach correlation metadata lazily so hot paths avoid materializing ImmutableDictionary.
+            var enrichedContext = context.WithCorrelation(
+                message.MessageId,
+                message.CorrelationId,
+                message.CausationId);
 
             pending = _inner.ProcessAsync(message, enrichedContext, cancellationToken);
         }
