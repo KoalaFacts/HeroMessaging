@@ -12,14 +12,16 @@ internal static class QueryHandlerInvokerCache
         ?? throw new InvalidOperationException($"Missing {nameof(CreateQueryInvoker)}.");
 
     public static QueryInvoker<TResponse> Get<TResponse>(Type queryType) =>
-        QueryCache<TResponse>.Invokers.GetOrAdd(queryType, static type =>
-        {
-            var handlerType = typeof(IQueryHandler<,>).MakeGenericType(type, typeof(TResponse));
-            var invoke = (Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>)(CreateQueryMethod
-                .MakeGenericMethod(type, typeof(TResponse)).Invoke(null, null)
-                ?? throw new InvalidOperationException($"Failed to create query invoker for {type.FullName}."));
-            return new QueryInvoker<TResponse>(handlerType, invoke);
-        });
+        QueryCache<TResponse>.Invokers.TryGetValue(queryType, out var cached)
+            ? cached
+            : QueryCache<TResponse>.Invokers.GetOrAdd(queryType, static type =>
+            {
+                var handlerType = typeof(IQueryHandler<,>).MakeGenericType(type, typeof(TResponse));
+                var invoke = (Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>)(CreateQueryMethod
+                    .MakeGenericMethod(type, typeof(TResponse)).Invoke(null, null)
+                    ?? throw new InvalidOperationException($"Failed to create query invoker for {type.FullName}."));
+                return new QueryInvoker<TResponse>(handlerType, invoke);
+            });
 
     private static Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>> CreateQueryInvoker<TQuery, TResponse>()
         where TQuery : IQuery<TResponse> =>

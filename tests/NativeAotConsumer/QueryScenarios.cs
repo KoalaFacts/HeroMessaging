@@ -144,8 +144,17 @@ internal static class QueryScenarios
             else
                 Require(await Capture(processor.SendAsync(new ProbeQuery("plain"))) is InvalidOperationException error &&
                     error.Message.Contains("AddGeneratedHandlers", StringComparison.Ordinal), "unsupported custom AOT provider fails explicitly");
+
+            // 16. Monomorphic typed SendQueryAsync & generated DispatchAsync work on NativeAOT even with plain provider!
+            Require(await processor.SendQueryAsync<ProbeQuery, string>(new ProbeQuery("typed")).WaitAsync(TimeSpan.FromSeconds(5)) == "typed",
+                "typed query executed on plain provider");
+            await using var commandProcessor = new CommandProcessor(provider);
+            await using var eventBus = new EventBus(provider);
+            HeroMessaging.Abstractions.IQuerySender sender = new HeroMessaging.HeroMessagingService(commandProcessor, processor, eventBus, TimeProvider.System);
+            Require(await sender.DispatchAsync(new ProbeQuery("gen")).WaitAsync(TimeSpan.FromSeconds(5)) == "gen",
+                "generated DispatchAsync query executed on plain provider");
         }
-        Console.WriteLine("QUERY_SCENARIOS_PASS scenarios=15 success/error/cancellation/wrapper/disposal/value/distinct/override/scope/missing/constructor/precancel/provider");
+        Console.WriteLine("QUERY_SCENARIOS_PASS scenarios=16 success/error/cancellation/wrapper/disposal/value/distinct/override/scope/missing/constructor/precancel/provider/typed");
     }
 
     private static IServiceCollection Services(Func<ProbeQuery, CancellationToken, Task<string>> execute, QueryState? state = null) =>

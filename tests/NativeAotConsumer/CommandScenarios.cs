@@ -253,7 +253,29 @@ internal static class CommandScenarios
                 "response command idempotency key includes exact MessageId and concrete handler type");
         }
 
-        Console.WriteLine("COMMAND_SCENARIOS_PASS scenarios=12 success/error/cancellation/wrapper/disposal/value/distinct/override/scope/missing/constructor/precancel/provider/idempotency");
+        // 13. Monomorphic typed SendCommandAsync & generated DispatchAsync (works even on non-keyed provider!)
+        var typedVoidCalls = 0;
+        await using (var provider = Services(
+            (_, _) => { typedVoidCalls++; return Task.CompletedTask; },
+            (cmd, _) => Task.FromResult("typed:" + cmd.Value))
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }))
+        {
+            await using var processor = new CommandProcessor(new PlainProvider(provider));
+            await processor.SendCommandAsync(new ProbeCommand("typed-void")).WaitAsync(TimeSpan.FromSeconds(5));
+            Require(typedVoidCalls == 1, "typed void command executed on plain provider");
+            Require(await processor.SendCommandAsync<ProbeResponseCommand, string>(new ProbeResponseCommand("ok")).WaitAsync(TimeSpan.FromSeconds(5)) == "typed:ok",
+                "typed response command executed on plain provider");
+
+            await using var queryProcessor = new QueryProcessor(provider);
+            await using var eventBus = new EventBus(provider);
+            HeroMessaging.Abstractions.ICommandSender sender = new HeroMessaging.HeroMessagingService(processor, queryProcessor, eventBus, TimeProvider.System);
+            await sender.DispatchAsync(new ProbeCommand("gen-void")).WaitAsync(TimeSpan.FromSeconds(5));
+            Require(typedVoidCalls == 2, "generated DispatchAsync void command executed on plain provider");
+            Require(await sender.DispatchAsync(new ProbeResponseCommand("gen")).WaitAsync(TimeSpan.FromSeconds(5)) == "typed:gen",
+                "generated DispatchAsync response command executed on plain provider");
+        }
+
+        Console.WriteLine("COMMAND_SCENARIOS_PASS scenarios=13 success/error/cancellation/wrapper/disposal/value/distinct/override/scope/missing/constructor/precancel/provider/idempotency/typed");
     }
 
     private static IServiceCollection Services(

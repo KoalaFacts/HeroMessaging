@@ -9,11 +9,16 @@ command, and the same small CPU workload. The workload completes synchronously
 during measurements. No application retry, outbox, tracing, or other optional
 middleware is configured.
 
-This is an in-process mediator comparison. It does not measure a broker,
-serialization, persistence, durability, request/response, event fan-out, or
-concurrency scaling. It does not establish feature equivalence or a replacement
-verdict. HeroMessaging currently serializes commands within its command
-processor; this single-caller workload does not test that concurrency difference.
+This is an in-process mediator and event-bus comparison covering:
+
+- **P01 (`--scenario command` / `command-typed`)**: single-caller command dispatch (plus HeroMessaging compile-time monomorphic `SendCommandAsync`).
+- **P02 (`--scenario concurrent --concurrency 8`)**: concurrent multi-caller command dispatch against the same singleton handler.
+- **P05 (`--scenario fanout`)**: 3-handler in-process event fan-out (`HeroMessaging` `PublishAndWaitAsync`, `MassTransit` `Mediator.Publish`, `Wolverine` `PublishAsync` + deterministic `WaitForCountAsync` because Wolverine queues local pub/sub).
+
+It does not measure a broker, serialization, persistence, durability, or
+request/response. It does not establish feature equivalence or a replacement
+verdict. HeroMessaging's `CommandProcessor` and `QueryProcessor` execute
+concurrently by default (opt-in serialization via `ProcessingOptions.SequentialProcessing = true`).
 
 ## Dependency and lifetime choices
 

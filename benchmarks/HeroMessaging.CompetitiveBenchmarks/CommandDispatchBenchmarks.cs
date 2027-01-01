@@ -1,4 +1,5 @@
 using BenchmarkDotNet.Attributes;
+using HeroMessaging.Abstractions;
 
 namespace HeroMessaging.CompetitiveBenchmarks;
 
@@ -47,6 +48,13 @@ public class CommandDispatchBenchmarks
     {
         _heroAttempts++;
         return _hero.Hero!.SendAsync(_command, CancellationToken.None);
+    }
+
+    [Benchmark(Description = "HeroMessaging typed SendCommandAsync (handler complete)")]
+    public Task HeroMessagingTypedSend()
+    {
+        _heroAttempts++;
+        return _hero.Hero!.SendCommandAsync(_command, CancellationToken.None);
     }
 
     [GlobalCleanup]

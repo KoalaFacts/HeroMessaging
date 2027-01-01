@@ -196,9 +196,16 @@ public class ProcessingOptions
     public int MaxConcurrency { get; set; } = Environment.ProcessorCount;
 
     /// <summary>
-    /// Whether to process messages sequentially. Default: true.
+    /// Whether to process commands sequentially one at a time. Default: <see langword="false"/> (concurrent execution).
+    /// Set to <see langword="true"/> to enforce single-at-a-time serialized command execution.
     /// </summary>
-    public bool SequentialProcessing { get; set; } = true;
+    public bool SequentialProcessing { get; set; } = false;
+
+    /// <summary>
+    /// Maximum number of commands executing concurrently when <see cref="SequentialProcessing"/> is <see langword="false"/>.
+    /// When <see langword="null"/>, command concurrency is unbounded (zero lock overhead). Must be greater than zero when specified.
+    /// </summary>
+    public int? CommandMaxConcurrency { get; set; }
 
     /// <summary>
     /// Timeout for processing a single message. Default: 5 minutes.

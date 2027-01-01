@@ -327,6 +327,27 @@ public class GeneratorBehaviorTests
                 namespace Sample
                 {
                     public sealed class ProbeEvent { }
+                    file sealed class FileLocalHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                    {
+                        public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                    public class InheritanceContainer
+                    {
+                        protected sealed class ProtectedNestedHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                        {
+                            public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        }
+
+                        private protected sealed class PrivateProtectedNestedHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                        {
+                            public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        }
+
+                        protected internal sealed class ProtectedInternalNestedHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                        {
+                            public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        }
+                    }
                     internal static class Container
                     {
                         private sealed class PrivateNestedHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
@@ -356,8 +377,141 @@ public class GeneratorBehaviorTests
 
             Assert.Contains("TopLevelEventHandler", generated);
             Assert.Contains("InternalNestedHandler", generated);
+            Assert.Contains("ProtectedInternalNestedHandler", generated);
             Assert.DoesNotContain("PrivateNestedHandler", generated);
             Assert.DoesNotContain("PublicInsidePrivateHandler", generated);
+            Assert.DoesNotContain("FileLocalHandler", generated);
+            Assert.DoesNotContain("ProtectedNestedHandler", generated);
+            Assert.DoesNotContain("PrivateProtectedNestedHandler", generated);
+        }
+
+        [Fact]
+        public void TypedDispatch_GeneratesDeduplicatedDispatchAsyncExtensions()
+        {
+            var generated = Generate(new HandlerRegistrationGenerator(), """
+                using System.Threading;
+                using System.Threading.Tasks;
+                namespace Microsoft.Extensions.DependencyInjection
+                {
+                    public interface IKeyedServiceProvider { }
+                }
+                namespace HeroMessaging.Abstractions
+                {
+                    public interface ICommandSender { }
+                    public interface IQuerySender { }
+                    public static class ExtensionsToICommandSender
+                    {
+                        public static Task SendCommandAsync<TCommand>(this ICommandSender sender, TCommand command, CancellationToken ct = default) => Task.CompletedTask;
+                        public static Task<TResponse> SendCommandAsync<TCommand, TResponse>(this ICommandSender sender, TCommand command, CancellationToken ct = default) => Task.FromResult<TResponse>(default!);
+                    }
+                    public static class ExtensionsToIQuerySender
+                    {
+                        public static Task<TResponse> SendQueryAsync<TQuery, TResponse>(this IQuerySender sender, TQuery query, CancellationToken ct = default) => Task.FromResult<TResponse>(default!);
+                    }
+                }
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface ICommandHandler<TCommand>
+                    {
+                        Task HandleAsync(TCommand command, CancellationToken cancellationToken = default);
+                    }
+                    public interface ICommandHandler<TCommand, TResponse>
+                    {
+                        Task<TResponse> HandleAsync(TCommand command, CancellationToken cancellationToken = default);
+                    }
+                    public interface IQueryHandler<TQuery, TResponse>
+                    {
+                        Task<TResponse> HandleAsync(TQuery query, CancellationToken cancellationToken = default);
+                    }
+                }
+                namespace Sample
+                {
+                    public sealed class VoidCmd { }
+                    public sealed class RespCmd { }
+                    public sealed class DualCmd { }
+                    public sealed class MyQuery { }
+                    internal sealed class InternalCmd { }
+                    public static class HiddenOwner
+                    {
+                        private sealed class HiddenCmd { }
+                        public sealed class HiddenCmdHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<HiddenCmd>
+                        {
+                            public Task HandleAsync(HiddenCmd command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        }
+                    }
+                    public sealed class VoidCmdHandler1 : HeroMessaging.Abstractions.Handlers.ICommandHandler<VoidCmd>
+                    {
+                        public Task HandleAsync(VoidCmd command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                    public sealed class VoidCmdHandler2 : HeroMessaging.Abstractions.Handlers.ICommandHandler<VoidCmd>
+                    {
+                        public Task HandleAsync(VoidCmd command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                    public sealed class RespCmdHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<RespCmd, int>
+                    {
+                        public Task<int> HandleAsync(RespCmd command, CancellationToken cancellationToken = default) => Task.FromResult(1);
+                    }
+                    public sealed class DualVoidHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<DualCmd>
+                    {
+                        public Task HandleAsync(DualCmd command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                    public sealed class DualRespHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<DualCmd, string>
+                    {
+                        public Task<string> HandleAsync(DualCmd command, CancellationToken cancellationToken = default) => Task.FromResult("ok");
+                    }
+                    public sealed class MyQueryHandler : HeroMessaging.Abstractions.Handlers.IQueryHandler<MyQuery, string>
+                    {
+                        public Task<string> HandleAsync(MyQuery query, CancellationToken cancellationToken = default) => Task.FromResult("q");
+                    }
+                    internal sealed class InternalCmdHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<InternalCmd>
+                    {
+                        public Task HandleAsync(InternalCmd command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                }
+                """);
+
+            Assert.Contains("public static global::System.Threading.Tasks.Task DispatchAsync(", generated);
+            Assert.Contains("SendCommandAsync<global::Sample.VoidCmd>(sender, command, cancellationToken)", generated);
+            Assert.Contains("SendCommandAsync<global::Sample.RespCmd, int>(sender, command, cancellationToken)", generated);
+            Assert.Contains("SendCommandAsync<global::Sample.DualCmd, string>(sender, command, cancellationToken)", generated);
+            Assert.DoesNotContain("SendCommandAsync<global::Sample.DualCmd>(sender, command, cancellationToken)", generated);
+            Assert.Contains("SendQueryAsync<global::Sample.MyQuery, string>(sender, query, cancellationToken)", generated);
+            Assert.Contains("internal static global::System.Threading.Tasks.Task DispatchAsync(", generated);
+            Assert.Contains("SendCommandAsync<global::Sample.InternalCmd>(sender, command, cancellationToken)", generated);
+            Assert.DoesNotContain("SendCommandAsync<global::Sample.HiddenOwner.HiddenCmd>", generated);
+            Assert.Equal(1, generated.Split("SendCommandAsync<global::Sample.VoidCmd>").Length - 1);
+        }
+
+        [Fact]
+        public void TypedDispatch_OmittedWhenAbstractionsTypedExtensionsAbsent()
+        {
+            var generated = Generate(new HandlerRegistrationGenerator(), """
+                using System.Threading;
+                using System.Threading.Tasks;
+                namespace Microsoft.Extensions.DependencyInjection
+                {
+                    public interface IKeyedServiceProvider { }
+                }
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface ICommandHandler<TCommand>
+                    {
+                        Task HandleAsync(TCommand command, CancellationToken cancellationToken = default);
+                    }
+                }
+                namespace Sample
+                {
+                    public sealed class PingCmd { }
+                    public sealed class PingHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<PingCmd>
+                    {
+                        public Task HandleAsync(PingCmd command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                }
+                """);
+
+            Assert.DoesNotContain("DispatchAsync(", generated);
+            Assert.DoesNotContain("ExtensionsToICommandSender", generated);
+            Assert.DoesNotContain("ExtensionsToIQuerySender", generated);
         }
 
         [Fact]

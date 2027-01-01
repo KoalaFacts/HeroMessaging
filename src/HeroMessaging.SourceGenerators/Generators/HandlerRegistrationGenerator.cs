@@ -68,6 +68,41 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
         return true;
     }
 
+    private static bool IsAccessibleType(ITypeSymbol type)
+    {
+        return type switch
+        {
+            IArrayTypeSymbol arrayType => IsAccessibleType(arrayType.ElementType),
+            INamedTypeSymbol namedType => IsAccessibleToGeneratedExtension(namedType) && namedType.TypeArguments.All(IsAccessibleType),
+            IPointerTypeSymbol pointerType => IsAccessibleType(pointerType.PointedAtType),
+            _ => true
+        };
+    }
+
+    private static bool IsPublicType(ITypeSymbol type)
+    {
+        return type switch
+        {
+            IArrayTypeSymbol arrayType => IsPublicType(arrayType.ElementType),
+            INamedTypeSymbol namedType => IsPublicNamedType(namedType) && namedType.TypeArguments.All(IsPublicType),
+            IPointerTypeSymbol pointerType => IsPublicType(pointerType.PointedAtType),
+            _ => true
+        };
+    }
+
+    private static bool IsPublicNamedType(INamedTypeSymbol symbol)
+    {
+        for (var current = symbol; current is not null; current = current.ContainingType)
+        {
+            if (current.IsFileLocal || current.DeclaredAccessibility != Accessibility.Public)
+                return false;
+        }
+        return true;
+    }
+
+    private static string EscapeXml(string value) =>
+        value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+
     private static HandlerInfo? GetHandlerInfo(GeneratorSyntaxContext context)
     {
         var classDecl = (ClassDeclarationSyntax)context.Node;
@@ -83,6 +118,8 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
         if (!handlerInterfaces.Any()) return null;
 
         var supportsKeyedDi = context.SemanticModel.Compilation.GetTypeByMetadataName("Microsoft.Extensions.DependencyInjection.IKeyedServiceProvider") is not null;
+        var supportsTypedCommandDispatch = context.SemanticModel.Compilation.GetTypeByMetadataName("HeroMessaging.Abstractions.ExtensionsToICommandSender") is not null;
+        var supportsTypedQueryDispatch = context.SemanticModel.Compilation.GetTypeByMetadataName("HeroMessaging.Abstractions.ExtensionsToIQuerySender") is not null;
 
         return new HandlerInfo
         {
@@ -97,7 +134,10 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
                     .Select(i => new CommandInfo
                     {
                         Interface = i.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                        Command = i.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                        Command = i.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                        CommandName = i.TypeArguments[0].Name,
+                        CanGenerateTypedDispatch = supportsTypedCommandDispatch && IsAccessibleType(i.TypeArguments[0]),
+                        IsPublicTypedDispatch = IsPublicType(i.TypeArguments[0])
                     })],
             ResponseCommands = !supportsKeyedDi
                 ? []
@@ -107,7 +147,10 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
                     {
                         Interface = i.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                         Command = i.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                        Response = i.TypeArguments[1].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                        CommandName = i.TypeArguments[0].Name,
+                        Response = i.TypeArguments[1].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                        CanGenerateTypedDispatch = supportsTypedCommandDispatch && IsAccessibleType(i.TypeArguments[0]) && IsAccessibleType(i.TypeArguments[1]),
+                        IsPublicTypedDispatch = IsPublicType(i.TypeArguments[0]) && IsPublicType(i.TypeArguments[1])
                     })],
             Queries = !supportsKeyedDi
                 ? []
@@ -117,7 +160,10 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
                     {
                         Interface = i.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                         Query = i.TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
-                        Response = i.TypeArguments[1].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                        QueryName = i.TypeArguments[0].Name,
+                        Response = i.TypeArguments[1].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                        CanGenerateTypedDispatch = supportsTypedQueryDispatch && IsAccessibleType(i.TypeArguments[0]) && IsAccessibleType(i.TypeArguments[1]),
+                        IsPublicTypedDispatch = IsPublicType(i.TypeArguments[0]) && IsPublicType(i.TypeArguments[1])
                     })],
             Events = !supportsKeyedDi
                 ? []
@@ -227,6 +273,75 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
         sb.AppendLine();
         sb.AppendLine("        return services;");
         sb.AppendLine("    }");
+
+        var registeredResponseCommands = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        foreach (var handler in handlers)
+        {
+            if (handler is null) continue;
+
+            foreach (var command in handler.ResponseCommands)
+            {
+                if (!command.CanGenerateTypedDispatch || !registeredResponseCommands.Add(command.Command)) continue;
+
+                var accessibility = command.IsPublicTypedDispatch ? "public" : "internal";
+                sb.AppendLine();
+                sb.AppendLine("    /// <summary>");
+                sb.AppendLine($"    /// Dispatches <c>{EscapeXml(command.CommandName)}</c> using compile-time monomorphic generic dispatch.");
+                sb.AppendLine("    /// </summary>");
+                sb.AppendLine($"    {accessibility} static global::System.Threading.Tasks.Task<{command.Response}> DispatchAsync(");
+                sb.AppendLine($"        this global::HeroMessaging.Abstractions.ICommandSender sender,");
+                sb.AppendLine($"        {command.Command} command,");
+                sb.AppendLine($"        global::System.Threading.CancellationToken cancellationToken = default)");
+                sb.AppendLine($"        => global::HeroMessaging.Abstractions.ExtensionsToICommandSender.SendCommandAsync<{command.Command}, {command.Response}>(sender, command, cancellationToken);");
+            }
+        }
+
+        var registeredVoidCommands = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        foreach (var handler in handlers)
+        {
+            if (handler is null) continue;
+
+            foreach (var command in handler.Commands)
+            {
+                if (!command.CanGenerateTypedDispatch ||
+                    registeredResponseCommands.Contains(command.Command) ||
+                    !registeredVoidCommands.Add(command.Command)) continue;
+
+                var accessibility = command.IsPublicTypedDispatch ? "public" : "internal";
+                sb.AppendLine();
+                sb.AppendLine("    /// <summary>");
+                sb.AppendLine($"    /// Dispatches <c>{EscapeXml(command.CommandName)}</c> using compile-time monomorphic generic dispatch.");
+                sb.AppendLine("    /// </summary>");
+                sb.AppendLine($"    {accessibility} static global::System.Threading.Tasks.Task DispatchAsync(");
+                sb.AppendLine("        this global::HeroMessaging.Abstractions.ICommandSender sender,");
+                sb.AppendLine($"        {command.Command} command,");
+                sb.AppendLine("        global::System.Threading.CancellationToken cancellationToken = default)");
+                sb.AppendLine($"        => global::HeroMessaging.Abstractions.ExtensionsToICommandSender.SendCommandAsync<{command.Command}>(sender, command, cancellationToken);");
+            }
+        }
+
+        var registeredQueries = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+        foreach (var handler in handlers)
+        {
+            if (handler is null) continue;
+
+            foreach (var query in handler.Queries)
+            {
+                if (!query.CanGenerateTypedDispatch || !registeredQueries.Add(query.Query)) continue;
+
+                var accessibility = query.IsPublicTypedDispatch ? "public" : "internal";
+                sb.AppendLine();
+                sb.AppendLine("    /// <summary>");
+                sb.AppendLine($"    /// Dispatches <c>{EscapeXml(query.QueryName)}</c> using compile-time monomorphic generic dispatch.");
+                sb.AppendLine("    /// </summary>");
+                sb.AppendLine($"    {accessibility} static global::System.Threading.Tasks.Task<{query.Response}> DispatchAsync(");
+                sb.AppendLine("        this global::HeroMessaging.Abstractions.IQuerySender sender,");
+                sb.AppendLine($"        {query.Query} query,");
+                sb.AppendLine("        global::System.Threading.CancellationToken cancellationToken = default)");
+                sb.AppendLine($"        => global::HeroMessaging.Abstractions.ExtensionsToIQuerySender.SendQueryAsync<{query.Query}, {query.Response}>(sender, query, cancellationToken);");
+            }
+        }
+
         sb.AppendLine("}");
 
         return sb.ToString();
@@ -254,19 +369,28 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
     {
         public string Interface { get; set; } = string.Empty;
         public string Command { get; set; } = string.Empty;
+        public string CommandName { get; set; } = string.Empty;
+        public bool CanGenerateTypedDispatch { get; set; }
+        public bool IsPublicTypedDispatch { get; set; }
     }
 
     private class ResponseCommandInfo
     {
         public string Interface { get; set; } = string.Empty;
         public string Command { get; set; } = string.Empty;
+        public string CommandName { get; set; } = string.Empty;
         public string Response { get; set; } = string.Empty;
+        public bool CanGenerateTypedDispatch { get; set; }
+        public bool IsPublicTypedDispatch { get; set; }
     }
 
     private class QueryInfo
     {
         public string Interface { get; set; } = string.Empty;
         public string Query { get; set; } = string.Empty;
+        public string QueryName { get; set; } = string.Empty;
         public string Response { get; set; } = string.Empty;
+        public bool CanGenerateTypedDispatch { get; set; }
+        public bool IsPublicTypedDispatch { get; set; }
     }
 }

@@ -168,7 +168,7 @@ public sealed class ZeroAllocationHotPathTests
                 Interlocked.Decrement(ref active);
             }))
             .BuildServiceProvider();
-        await using var processor = new CommandProcessor(provider);
+        await using var processor = new CommandProcessor(provider, processingOptions: new ProcessingOptions { SequentialProcessing = true });
 
         var first = processor.SendAsync(new PingCommand(), TestContext.Current.CancellationToken);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
