@@ -1,5 +1,7 @@
 #if NET8_0_OR_GREATER
 using System.Diagnostics.CodeAnalysis;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 #endif
 using System.Reflection;
 using HeroMessaging.Abstractions.Configuration;
@@ -20,6 +22,10 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     /// </summary>
     /// <param name="services">The service collection</param>
     /// <returns>The HeroMessaging builder for fluent configuration</returns>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Default AddHeroMessaging registers dynamic JIT processors and reflection-based JSON metadata. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Default AddHeroMessaging registers dynamic JIT processors and reflection-based JSON metadata. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder AddHeroMessaging(this IServiceCollection services)
     {
         if (services == null) throw new ArgumentNullException(nameof(services));
@@ -32,6 +38,10 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     /// <param name="services">The service collection</param>
     /// <param name="configure">Configuration action</param>
     /// <returns>The service collection for chaining</returns>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Default AddHeroMessaging registers dynamic JIT processors and reflection-based JSON metadata. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Default AddHeroMessaging registers dynamic JIT processors and reflection-based JSON metadata. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     public static IServiceCollection AddHeroMessaging(
         this IServiceCollection services,
         Action<IHeroMessagingBuilder> configure)
@@ -44,10 +54,47 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
         return services;
     }
 
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Adds NativeAOT-compatible HeroMessaging services using a source-generated <see cref="JsonSerializerContext"/>.
+    /// Pair with <c>services.AddGeneratedHandlers()</c> and <c>services.AddGeneratedAotMetadata()</c>.
+    /// </summary>
+    public static IServiceCollection AddHeroMessagingAot(
+        this IServiceCollection services,
+        JsonSerializerContext jsonContext,
+        Action<IHeroMessagingBuilder>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(jsonContext);
+        var builder = HeroMessagingBuilder.CreateAot(services, jsonContext);
+        configure?.Invoke(builder);
+        builder.Build();
+        return services;
+    }
+
+    /// <summary>
+    /// Adds NativeAOT-compatible HeroMessaging services using an explicit <see cref="IJsonTypeInfoResolver"/>.
+    /// Pair with <c>services.AddGeneratedHandlers()</c> and <c>services.AddGeneratedAotMetadata()</c>.
+    /// </summary>
+    public static IServiceCollection AddHeroMessagingAot(
+        this IServiceCollection services,
+        IJsonTypeInfoResolver typeInfoResolver,
+        Action<IHeroMessagingBuilder>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(typeInfoResolver);
+        var builder = HeroMessagingBuilder.CreateAot(services, typeInfoResolver);
+        configure?.Invoke(builder);
+        builder.Build();
+        return services;
+    }
+#endif
+
     /// <summary>
     /// Adds HeroMessaging with minimal configuration for development
     /// </summary>
 #if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Assembly scanning and default HeroMessagingBuilder require dynamic code generation. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
     [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
 #endif
     public static IServiceCollection AddHeroMessagingDevelopment(
@@ -67,6 +114,7 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     /// Adds HeroMessaging with production configuration
     /// </summary>
 #if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Assembly scanning and default HeroMessagingBuilder require dynamic code generation. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
     [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
 #endif
     public static IServiceCollection AddHeroMessagingProduction(
@@ -85,6 +133,7 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     /// Adds HeroMessaging with microservice configuration
     /// </summary>
 #if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Assembly scanning and default HeroMessagingBuilder require dynamic code generation. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
     [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
 #endif
     public static IServiceCollection AddHeroMessagingMicroservice(
@@ -103,6 +152,7 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     /// Adds HeroMessaging with custom configuration
     /// </summary>
 #if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Assembly scanning and default HeroMessagingBuilder require dynamic code generation. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
     [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
 #endif
     public static IServiceCollection AddHeroMessagingCustom(
@@ -129,6 +179,10 @@ public static class ExtensionsToIHostBuilderForHeroMessaging
     /// <summary>
     /// Configures HeroMessaging services in the host builder
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Default AddHeroMessaging registers dynamic JIT processors and reflection-based JSON metadata. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Default AddHeroMessaging registers dynamic JIT processors and reflection-based JSON metadata. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     public static IHostBuilder UseHeroMessaging(
         this IHostBuilder hostBuilder,
         Action<IHeroMessagingBuilder> configure)
@@ -143,6 +197,7 @@ public static class ExtensionsToIHostBuilderForHeroMessaging
     /// Configures HeroMessaging for development
     /// </summary>
 #if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Assembly scanning and default HeroMessagingBuilder require dynamic code generation. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
     [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
 #endif
     public static IHostBuilder UseHeroMessagingDevelopment(
@@ -159,6 +214,7 @@ public static class ExtensionsToIHostBuilderForHeroMessaging
     /// Configures HeroMessaging for production
     /// </summary>
 #if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Assembly scanning and default HeroMessagingBuilder require dynamic code generation. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
     [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
 #endif
     public static IHostBuilder UseHeroMessagingProduction(

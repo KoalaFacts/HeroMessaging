@@ -1,4 +1,7 @@
 using System.Data;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Text.Json;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Storage;
@@ -60,11 +63,17 @@ public class PostgreSqlMessageStorage : IMessageStorage
     /// Initializes a new instance of the <see cref="PostgreSqlMessageStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     public PostgreSqlMessageStorage(PostgreSqlStorageOptions options, TimeProvider timeProvider, IJsonSerializer jsonSerializer)
         : this(options, timeProvider, jsonSerializer, typeResolver: null)
     {
     }
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     internal PostgreSqlMessageStorage(PostgreSqlStorageOptions options, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver? typeResolver)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -80,10 +89,33 @@ public class PostgreSqlMessageStorage : IMessageStorage
             WriteIndented = false
         };
     }
+
+    internal static PostgreSqlMessageStorage CreateAot(PostgreSqlStorageOptions options, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver typeResolver) =>
+        new(options, timeProvider, jsonSerializer, typeResolver, aotMarker: true);
+
+    private PostgreSqlMessageStorage(PostgreSqlStorageOptions options, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver typeResolver, bool aotMarker)
+    {
+        _ = aotMarker;
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _connectionString = options.ConnectionString ?? throw new ArgumentNullException(nameof(options), "ConnectionString cannot be null");
+        _tableName = _options.GetFullTableName(_options.MessagesTableName);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
+
+        _jsonOptions = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+            WriteIndented = false
+        };
+    }
     /// <summary>
     /// Initializes a new instance of the <see cref="PostgreSqlMessageStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver for NativeAOT.")]
+#endif
     public PostgreSqlMessageStorage(NpgsqlConnection connection, NpgsqlTransaction? transaction, TimeProvider timeProvider, IJsonSerializer jsonSerializer)
     {
         _sharedConnection = connection ?? throw new ArgumentNullException(nameof(connection));
@@ -97,6 +129,26 @@ public class PostgreSqlMessageStorage : IMessageStorage
         _options = new PostgreSqlStorageOptions { ConnectionString = connection.ConnectionString! };
         _tableName = _options.GetFullTableName(_options.MessagesTableName);
 
+        _jsonOptions = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+            WriteIndented = false
+        };
+    }
+
+    /// <summary>
+    /// Initializes a NativeAOT-compatible <see cref="PostgreSqlMessageStorage"/> with an explicit message type resolver.
+    /// </summary>
+    public PostgreSqlMessageStorage(NpgsqlConnection connection, NpgsqlTransaction? transaction, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver typeResolver)
+    {
+        _sharedConnection = connection ?? throw new ArgumentNullException(nameof(connection));
+        _sharedTransaction = transaction;
+        _connectionString = connection.ConnectionString ?? string.Empty;
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
+        _options = new PostgreSqlStorageOptions { ConnectionString = connection.ConnectionString! };
+        _tableName = _options.GetFullTableName(_options.MessagesTableName);
         _jsonOptions = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true,

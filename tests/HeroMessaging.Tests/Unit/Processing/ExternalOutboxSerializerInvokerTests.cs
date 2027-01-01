@@ -1,6 +1,10 @@
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Serialization;
+using HeroMessaging.Abstractions.Storage;
+using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Processing;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using Xunit;
 
 namespace HeroMessaging.Tests.Unit.Processing;
@@ -65,5 +69,82 @@ public sealed class ExternalOutboxSerializerInvokerTests
         await secondInvoker(serializer, second, ct);
 
         Assert.Equal([typeof(FirstMessage), typeof(SecondMessage)], serializer.ObservedTypeArguments);
+    }
+
+    [Fact]
+    public async Task ExternalOutboxDelivery_PrefersRegisteredSerializationDispatcher()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var serializer = new RecordingSerializer();
+        var dispatcherCalled = false;
+        var dispatcher = new StubDispatcher((ser, msg, token) =>
+        {
+            dispatcherCalled = true;
+            if (msg is FirstMessage typed)
+            {
+                return (true, ser.SerializeAsync(typed, token));
+            }
+
+            return (false, default);
+        });
+
+        var delivery = new ExternalOutboxDelivery(
+            Mock.Of<IExternalOutboxStorage>(),
+            Mock.Of<IConfirmedQueueTransport>(),
+            serializer,
+            TimeProvider.System,
+            NullLogger.Instance,
+            dispatcher,
+            ExternalOutboxSerializerInvokerCache.Get);
+
+        var bytes = await delivery.SerializeConcreteAsync(new FirstMessage(), ct);
+
+        Assert.True(dispatcherCalled);
+        Assert.Equal([1], bytes);
+        Assert.Equal([typeof(FirstMessage)], serializer.ObservedTypeArguments);
+    }
+
+    [Fact]
+    public async Task ExternalOutboxDelivery_FallsBackWhenDispatcherReturnsFalse()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var serializer = new RecordingSerializer();
+        var dispatcherCalled = false;
+        var dispatcher = new StubDispatcher((_, _, _) =>
+        {
+            dispatcherCalled = true;
+            return (false, default);
+        });
+
+        var delivery = new ExternalOutboxDelivery(
+            Mock.Of<IExternalOutboxStorage>(),
+            Mock.Of<IConfirmedQueueTransport>(),
+            serializer,
+            TimeProvider.System,
+            NullLogger.Instance,
+            dispatcher,
+            ExternalOutboxSerializerInvokerCache.Get);
+
+        var bytes = await delivery.SerializeConcreteAsync(new SecondMessage(), ct);
+
+        Assert.True(dispatcherCalled);
+        Assert.Equal([1], bytes);
+        Assert.Equal([typeof(SecondMessage)], serializer.ObservedTypeArguments);
+    }
+
+    private sealed class StubDispatcher(
+        Func<IMessageSerializer, IMessage, CancellationToken, (bool Handled, ValueTask<byte[]> Result)> handler)
+        : IMessageSerializationDispatcher
+    {
+        public bool TrySerializeAsync(
+            IMessageSerializer serializer,
+            IMessage message,
+            CancellationToken cancellationToken,
+            out ValueTask<byte[]> result)
+        {
+            var (handled, serializedResult) = handler(serializer, message, cancellationToken);
+            result = serializedResult;
+            return handled;
+        }
     }
 }

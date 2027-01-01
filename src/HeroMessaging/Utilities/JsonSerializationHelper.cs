@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 #if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 #endif
 using System.Text;
@@ -30,6 +31,10 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     /// Creates a new instance of DefaultJsonSerializer using reflection-based JSON metadata when no resolver is supplied.
     /// </summary>
     /// <param name="bufferPool">Buffer pool manager for efficient memory allocation</param>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Reflection-based JSON metadata is not compatible with NativeAOT. Use the constructor accepting JsonSerializerContext or IJsonTypeInfoResolver.")]
+    [RequiresDynamicCode("Reflection-based JSON metadata is not compatible with NativeAOT. Use the constructor accepting JsonSerializerContext or IJsonTypeInfoResolver.")]
+#endif
     public DefaultJsonSerializer(DefaultBufferPoolManager bufferPool)
     {
         _bufferPool = bufferPool ?? throw new ArgumentNullException(nameof(bufferPool));

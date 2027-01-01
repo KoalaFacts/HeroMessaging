@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Runtime.CompilerServices;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Handlers;
@@ -20,6 +23,10 @@ internal static class HandlerTypeCache
     /// <summary>
     /// Gets the IEventHandler&lt;T&gt; type for the given event type.
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Closing generic handler interfaces at runtime requires dynamic code generation.")]
+    [RequiresUnreferencedCode("Closing generic handler interfaces at runtime is not trim-safe.")]
+#endif
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Type GetEventHandlerType(Type eventType)
     {
@@ -30,6 +37,10 @@ internal static class HandlerTypeCache
     /// <summary>
     /// Gets the ICommandHandler&lt;T&gt; type for the given command type.
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Closing generic handler interfaces at runtime requires dynamic code generation.")]
+    [RequiresUnreferencedCode("Closing generic handler interfaces at runtime is not trim-safe.")]
+#endif
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Type GetCommandHandlerType(Type commandType)
     {
@@ -40,6 +51,10 @@ internal static class HandlerTypeCache
     /// <summary>
     /// Gets the ICommandHandler&lt;TCommand, TResponse&gt; type.
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Closing generic handler interfaces at runtime requires dynamic code generation.")]
+    [RequiresUnreferencedCode("Closing generic handler interfaces at runtime is not trim-safe.")]
+#endif
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Type GetCommandWithResponseHandlerType(Type commandType, Type responseType)
     {
@@ -50,6 +65,10 @@ internal static class HandlerTypeCache
     /// <summary>
     /// Gets the IQueryHandler&lt;TQuery, TResponse&gt; type.
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Closing generic handler interfaces at runtime requires dynamic code generation.")]
+    [RequiresUnreferencedCode("Closing generic handler interfaces at runtime is not trim-safe.")]
+#endif
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Type GetQueryHandlerType(Type queryType, Type responseType)
     {

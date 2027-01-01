@@ -1,4 +1,7 @@
 using System.Data;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Text.Json;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Storage;
@@ -37,6 +40,9 @@ public class SqlServerMessageStorage : IMessageStorage
     /// Initializes a new instance of the <see cref="SqlServerMessageStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     public SqlServerMessageStorage(
         SqlServerStorageOptions options,
         TimeProvider timeProvider,
@@ -45,6 +51,9 @@ public class SqlServerMessageStorage : IMessageStorage
     {
     }
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     internal SqlServerMessageStorage(
         SqlServerStorageOptions options,
         TimeProvider timeProvider,
@@ -69,9 +78,42 @@ public class SqlServerMessageStorage : IMessageStorage
         ValidateSqlIdentifier(_options.MessagesTableName, nameof(_options.MessagesTableName));
     }
 
+    internal static SqlServerMessageStorage CreateAot(
+        SqlServerStorageOptions options,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver) =>
+        new(options, timeProvider, jsonSerializer, typeResolver, aotMarker: true);
+
+    private SqlServerMessageStorage(
+        SqlServerStorageOptions options,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver,
+        bool aotMarker)
+    {
+        _ = aotMarker;
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _connectionString = options.ConnectionString;
+        _tableName = _options.GetFullTableName(_options.MessagesTableName);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
+        _jsonOptions = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+            WriteIndented = false
+        };
+        ValidateSqlIdentifier(_options.Schema, nameof(_options.Schema));
+        ValidateSqlIdentifier(_options.MessagesTableName, nameof(_options.MessagesTableName));
+    }
+
     /// <summary>
     /// Constructor for transaction-aware operations with shared connection and transaction
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver for NativeAOT.")]
+#endif
     public SqlServerMessageStorage(
         SqlConnection connection,
         SqlTransaction? transaction,
@@ -92,6 +134,35 @@ public class SqlServerMessageStorage : IMessageStorage
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
         _typeResolver = DefaultMessageTypeResolver.Instance;
 
+        _jsonOptions = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+            WriteIndented = false
+        };
+    }
+
+    /// <summary>
+    /// NativeAOT-compatible constructor for transaction-aware operations with explicit message type resolver.
+    /// </summary>
+    public SqlServerMessageStorage(
+        SqlConnection connection,
+        SqlTransaction? transaction,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver)
+    {
+        SqlServerCompat.ThrowIfNull(connection);
+        if (transaction?.Connection != null && !ReferenceEquals(transaction.Connection, connection))
+        {
+            throw new ArgumentException("Transaction must belong to the supplied connection.", nameof(transaction));
+        }
+
+        _options = new SqlServerStorageOptions { ConnectionString = connection.ConnectionString };
+        _connectionString = connection.ConnectionString;
+        _tableName = _options.GetFullTableName(_options.MessagesTableName);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
         _jsonOptions = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = true,

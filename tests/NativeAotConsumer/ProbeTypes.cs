@@ -1,6 +1,10 @@
+using System.Text.Json.Serialization;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Handlers;
+using HeroMessaging.Abstractions.Plugins;
+using HeroMessaging.Abstractions.Serialization;
 using HeroMessaging.Abstractions.Storage;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace HeroMessaging.AotSmoke;
 
@@ -41,4 +45,37 @@ public sealed class ProbeHandler(IBasicMessageStorage storage, ProbeState state)
         state.Disposals++;
         return ValueTask.CompletedTask;
     }
+}
+
+public sealed class ProbePlugin : IMessagingPlugin
+{
+    public string Name => "ProbePlugin";
+    public void Configure(IServiceCollection services) { }
+    public Task InitializeAsync(IServiceProvider services, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    public Task ShutdownAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+}
+
+public sealed class ProbeRecordingSerializer : IMessageSerializer
+{
+    public Type? LastType { get; private set; }
+    public string ContentType => "application/aot-probe";
+
+    public ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
+    {
+        LastType = typeof(T);
+        return new ValueTask<byte[]>([42]);
+    }
+
+    public int Serialize<T>(T message, Span<byte> destination) => throw new NotSupportedException();
+    public bool TrySerialize<T>(T message, Span<byte> destination, out int bytesWritten) => throw new NotSupportedException();
+    public int GetRequiredBufferSize<T>(T message) => throw new NotSupportedException();
+    public ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class => throw new NotSupportedException();
+    public T Deserialize<T>(ReadOnlySpan<byte> data) where T : class => throw new NotSupportedException();
+    public ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    public object? Deserialize(ReadOnlySpan<byte> data, Type messageType) => throw new NotSupportedException();
+}
+
+[JsonSerializable(typeof(ProbeEvent))]
+internal sealed partial class AotProbeJsonContext : JsonSerializerContext
+{
 }

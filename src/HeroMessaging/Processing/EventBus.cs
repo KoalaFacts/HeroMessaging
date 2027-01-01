@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
@@ -59,6 +62,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
     private readonly ConcurrentDictionary<Type, EventTypeDispatch?> _eventDispatches = new();
     private readonly Func<Type, EventTypeDispatch?> _createEventDispatch;
+    private readonly Func<Type, EventTypeDispatch?>? _createDynamicEventDispatch;
 
     // 1-slot fast cache + FIFO queue pool for EventEnvelope (100% hit rate when pool is non-empty)
     private EventEnvelope? _fastEnvelope;
@@ -73,13 +77,31 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     /// <summary>
     /// Initializes a new instance of the <see cref="EventBus"/> class with configurable in-process capacity limits.
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic event handler dispatch uses MakeGenericType/MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic event handler dispatch uses MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     public EventBus(IServiceProvider serviceProvider, ILogger<EventBus>? logger = null, EventBusOptions? options = null)
 #if NETCOREAPP3_0_OR_GREATER
-        : this(serviceProvider, !RuntimeFeature.IsDynamicCodeSupported, logger, options)
+        : this(serviceProvider, !RuntimeFeature.IsDynamicCodeSupported, CreateDynamicEventDispatchFor, logger, options)
     {
     }
 
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic event handler dispatch uses MakeGenericType/MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic event handler dispatch uses MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     internal EventBus(IServiceProvider serviceProvider, bool useGeneratedDispatch, ILogger<EventBus>? logger = null, EventBusOptions? options = null)
+        : this(serviceProvider, useGeneratedDispatch, CreateDynamicEventDispatchFor, logger, options)
+    {
+    }
+
+    private EventBus(
+        IServiceProvider serviceProvider,
+        bool useGeneratedDispatch,
+        Func<EventBus, Type, EventTypeDispatch>? createDynamicEventDispatch,
+        ILogger<EventBus>? logger,
+        EventBusOptions? options)
 #endif
     {
         var settings = EventBusSettings.Resolve(options ?? new EventBusOptions(), Environment.ProcessorCount);
@@ -89,10 +111,13 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         _maxPooledEnvelopes = settings.MaxPooledEnvelopes;
         _maxDegreeOfParallelism = settings.MaxDegreeOfParallelism;
         _boundedCapacity = settings.BoundedCapacity;
-        _createEventDispatch = CreateEventDispatch;
 #if NETCOREAPP3_0_OR_GREATER
         _useGeneratedDispatch = useGeneratedDispatch;
+        _createDynamicEventDispatch = createDynamicEventDispatch is null ? null : eventType => createDynamicEventDispatch(this, eventType);
+#else
+        _createDynamicEventDispatch = CreateDynamicEventDispatch;
 #endif
+        _createEventDispatch = CreateEventDispatch;
 
         var isService = serviceProvider.GetService<IServiceProviderIsService>();
         _canCachePipelines = isService is not null
@@ -117,6 +142,14 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     }
 
     private volatile bool _isRunning = true;
+
+#if NETCOREAPP3_0_OR_GREATER
+    /// <summary>
+    /// Creates a NativeAOT-compatible <see cref="EventBus"/> that dispatches exclusively through generated handlers.
+    /// </summary>
+    public static EventBus CreateAot(IServiceProvider serviceProvider, ILogger<EventBus>? logger = null, EventBusOptions? options = null) =>
+        new(serviceProvider, useGeneratedDispatch: true, createDynamicEventDispatch: null, logger, options);
+#endif
 
     /// <summary>
     /// Gets or sets is running.
@@ -1124,23 +1157,30 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     private EventTypeDispatch? CreateEventDispatch(Type eventType)
     {
 #if NETCOREAPP3_0_OR_GREATER
-        if (RuntimeFeature.IsDynamicCodeSupported)
+        if (_createDynamicEventDispatch is not null && !_useGeneratedDispatch && RuntimeFeature.IsDynamicCodeSupported)
         {
-            if (_useGeneratedDispatch)
-            {
-                return CreateGeneratedEventDispatch(eventType);
-            }
-
-            return CreateDynamicEventDispatch(eventType);
+            return _createDynamicEventDispatch(eventType);
         }
 
-        // NativeAOT trims the RuntimeFeature.IsDynamicCodeSupported branch above so reflection stays unreachable.
         return CreateGeneratedEventDispatch(eventType);
 #else
-        return CreateDynamicEventDispatch(eventType);
+        return _createDynamicEventDispatch!(eventType);
 #endif
     }
 
+#if NETCOREAPP3_0_OR_GREATER
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic event handler dispatch uses MakeGenericType/MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic event handler dispatch uses MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
+    private static EventTypeDispatch CreateDynamicEventDispatchFor(EventBus bus, Type eventType) =>
+        bus.CreateDynamicEventDispatch(eventType);
+#endif
+
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic event handler dispatch uses MakeGenericType/MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic event handler dispatch uses MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     private EventTypeDispatch CreateDynamicEventDispatch(Type eventType)
     {
         var handlerType = HandlerTypeCache.GetEventHandlerType(eventType);

@@ -1,4 +1,7 @@
 using System.Data;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Utilities;
 using Microsoft.Data.SqlClient;
@@ -24,7 +27,10 @@ public class SqlServerUnitOfWork : IUnitOfWork
     /// <summary>
     /// Initializes a new instance of the <see cref="SqlServerUnitOfWork"/> class.
     /// </summary>
-
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback JSON serializer and message type resolver use reflection. Use the constructor accepting IJsonSerializer and IMessageTypeResolver for NativeAOT.")]
+    [RequiresDynamicCode("Fallback JSON serializer uses reflection. Use the constructor accepting IJsonSerializer and IMessageTypeResolver for NativeAOT.")]
+#endif
     public SqlServerUnitOfWork(string connectionString, TimeProvider timeProvider, IJsonSerializer? jsonSerializer = null)
     {
         _connection = new SqlConnection(connectionString);
@@ -36,6 +42,22 @@ public class SqlServerUnitOfWork : IUnitOfWork
         _inboxStorage = new Lazy<IInboxStorage>(() => new SqlServerInboxStorage(_connection, _transaction, _timeProvider, _jsonSerializer));
         _queueStorage = new Lazy<IQueueStorage>(() => new SqlServerQueueStorage(_connection, _transaction, _timeProvider, _jsonSerializer));
         _messageStorage = new Lazy<IMessageStorage>(() => new SqlServerMessageStorage(_connection, _transaction, _timeProvider, _jsonSerializer));
+    }
+
+    /// <summary>
+    /// Initializes a NativeAOT-compatible <see cref="SqlServerUnitOfWork"/> with explicit serializer and message type resolver.
+    /// </summary>
+    public SqlServerUnitOfWork(string connectionString, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver typeResolver)
+    {
+        _connection = new SqlConnection(connectionString);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        if (typeResolver is null) throw new ArgumentNullException(nameof(typeResolver));
+
+        _outboxStorage = new Lazy<IOutboxStorage>(() => new SqlServerOutboxStorage(_connection, _transaction, _timeProvider, _jsonSerializer, typeResolver));
+        _inboxStorage = new Lazy<IInboxStorage>(() => new SqlServerInboxStorage(_connection, _transaction, _timeProvider, _jsonSerializer, typeResolver));
+        _queueStorage = new Lazy<IQueueStorage>(() => new SqlServerQueueStorage(_connection, _transaction, _timeProvider, _jsonSerializer));
+        _messageStorage = new Lazy<IMessageStorage>(() => new SqlServerMessageStorage(_connection, _transaction, _timeProvider, _jsonSerializer, typeResolver));
     }
     /// <summary>
     /// Gets isolation level.
@@ -207,27 +229,52 @@ public class SqlServerUnitOfWork : IUnitOfWork
 /// <summary>
 /// Factory for creating SQL Server unit of work instances
 /// </summary>
-public class SqlServerUnitOfWorkFactory(string connectionString, TimeProvider timeProvider) : IUnitOfWorkFactory
+public class SqlServerUnitOfWorkFactory : IUnitOfWorkFactory
 {
-    private readonly string _connectionString = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
-    private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+    private readonly Func<SqlServerUnitOfWork> _createUnitOfWork;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="SqlServerUnitOfWorkFactory"/> class using reflection-based defaults.
+    /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback JSON serializer and message type resolver use reflection. Use the constructor accepting IJsonSerializer and IMessageTypeResolver for NativeAOT.")]
+    [RequiresDynamicCode("Fallback JSON serializer uses reflection. Use the constructor accepting IJsonSerializer and IMessageTypeResolver for NativeAOT.")]
+#endif
+    public SqlServerUnitOfWorkFactory(string connectionString, TimeProvider timeProvider)
+    {
+        var connStr = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
+        if (timeProvider is null) throw new ArgumentNullException(nameof(timeProvider));
+        _createUnitOfWork = () => new SqlServerUnitOfWork(connStr, timeProvider);
+    }
+
+    /// <summary>
+    /// Initializes a NativeAOT-compatible <see cref="SqlServerUnitOfWorkFactory"/> with explicit dependencies.
+    /// </summary>
+    public SqlServerUnitOfWorkFactory(string connectionString, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver typeResolver)
+    {
+        var connStr = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
+        if (timeProvider is null) throw new ArgumentNullException(nameof(timeProvider));
+        if (jsonSerializer is null) throw new ArgumentNullException(nameof(jsonSerializer));
+        if (typeResolver is null) throw new ArgumentNullException(nameof(typeResolver));
+        _createUnitOfWork = () => new SqlServerUnitOfWork(connStr, timeProvider, jsonSerializer, typeResolver);
+    }
+
     /// <summary>
     /// Executes create async.
     /// </summary>
-
     public async Task<IUnitOfWork> CreateAsync(CancellationToken cancellationToken = default)
     {
-        var unitOfWork = new SqlServerUnitOfWork(_connectionString, _timeProvider);
+        var unitOfWork = _createUnitOfWork();
         await unitOfWork.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         return unitOfWork;
     }
+
     /// <summary>
     /// Executes create async.
     /// </summary>
-
     public async Task<IUnitOfWork> CreateAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default)
     {
-        var unitOfWork = new SqlServerUnitOfWork(_connectionString, _timeProvider);
+        var unitOfWork = _createUnitOfWork();
         await unitOfWork.BeginTransactionAsync(isolationLevel, cancellationToken);
         return unitOfWork;
     }

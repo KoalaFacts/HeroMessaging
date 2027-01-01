@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.ErrorHandling;
 using HeroMessaging.Abstractions.Sagas;
@@ -17,6 +20,9 @@ public static class ExtensionsToIHeroMessagingBuilderForSqlServer
     /// <summary>
     /// Use SQL Server for all storage needs with default options
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UseSqlServerAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UseSqlServer(this IHeroMessagingBuilder builder, string connectionString)
     {
         SqlServerCompat.ThrowIfNull(builder);
@@ -29,6 +35,9 @@ public static class ExtensionsToIHeroMessagingBuilderForSqlServer
     /// <summary>
     /// Use SQL Server for all storage needs with custom options
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UseSqlServerAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UseSqlServer(this IHeroMessagingBuilder builder, SqlServerStorageOptions options)
     {
         SqlServerCompat.ThrowIfNull(builder);
@@ -46,6 +55,9 @@ public static class ExtensionsToIHeroMessagingBuilderForSqlServer
     /// <summary>
     /// Use SQL Server for all storage with configuration action
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UseSqlServerAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UseSqlServer(this IHeroMessagingBuilder builder, string connectionString, Action<SqlServerStorageOptions> configure)
     {
         SqlServerCompat.ThrowIfNull(builder);
@@ -58,8 +70,29 @@ public static class ExtensionsToIHeroMessagingBuilderForSqlServer
     }
 
     /// <summary>
+    /// NativeAOT-compatible SQL Server registration requiring an explicit <see cref="IMessageTypeResolver"/>
+    /// (via <see cref="SqlServerStorageOptions.MessageTypeResolver"/> or DI, such as <c>AddGeneratedMessageTypeResolver()</c>).
+    /// </summary>
+    public static IHeroMessagingBuilder UseSqlServerAot(this IHeroMessagingBuilder builder, SqlServerStorageOptions options)
+    {
+        SqlServerCompat.ThrowIfNull(builder);
+        SqlServerCompat.ThrowIfNull(options);
+        var services = builder.Services;
+
+        services.AddSingleton(options);
+        services.AddSingleton<IMessageStorage>(sp => SqlServerMessageStorage.CreateAot(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), options.MessageTypeResolver ?? sp.GetRequiredService<IMessageTypeResolver>()));
+        services.AddSingleton<IOutboxStorage>(sp => SqlServerOutboxStorage.CreateAot(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), options.MessageTypeResolver ?? sp.GetRequiredService<IMessageTypeResolver>()));
+        services.AddSingleton<IDeadLetterQueue>(sp => new SqlServerDeadLetterQueue(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
+
+        return builder;
+    }
+
+    /// <summary>
     /// Use SQL Server for message storage only
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UseSqlServerAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UseSqlServerMessageStorage(this IHeroMessagingBuilder builder, SqlServerStorageOptions options)
     {
         SqlServerCompat.ThrowIfNull(builder);
@@ -72,6 +105,9 @@ public static class ExtensionsToIHeroMessagingBuilderForSqlServer
     /// <summary>
     /// Use SQL Server for outbox pattern
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UseSqlServerAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UseSqlServerOutbox(this IHeroMessagingBuilder builder, SqlServerStorageOptions options)
     {
         SqlServerCompat.ThrowIfNull(builder);

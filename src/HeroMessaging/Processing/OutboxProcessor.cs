@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Messages;
@@ -6,6 +9,7 @@ using HeroMessaging.Abstractions.Serialization;
 using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Utilities;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace HeroMessaging.Processing;
@@ -38,7 +42,10 @@ public class OutboxProcessor : PollingBackgroundServiceBase<OutboxWorkItem>, IOu
     /// <summary>
     /// Initializes a new instance of the <see cref="OutboxProcessor"/> class.
     /// </summary>
-
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic external outbox serializer dispatch uses MakeGenericMethod. Use OutboxProcessor.CreateAot(...) with AddGeneratedSerializationDispatcher() for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic external outbox serializer dispatch uses MakeGenericMethod. Use OutboxProcessor.CreateAot(...) with AddGeneratedSerializationDispatcher() for NativeAOT.")]
+#endif
     public OutboxProcessor(
         IOutboxStorage outboxStorage,
         IServiceProvider serviceProvider,
@@ -47,6 +54,19 @@ public class OutboxProcessor : PollingBackgroundServiceBase<OutboxWorkItem>, IOu
         IMessageTransport? transport = null,
         IMessageSerializer? messageSerializer = null,
         ProcessingOptions? processingOptions = null)
+        : this(outboxStorage, serviceProvider, logger, timeProvider, transport, messageSerializer, processingOptions, ExternalOutboxSerializerInvokerCache.Get)
+    {
+    }
+
+    private OutboxProcessor(
+        IOutboxStorage outboxStorage,
+        IServiceProvider serviceProvider,
+        ILogger<OutboxProcessor> logger,
+        TimeProvider timeProvider,
+        IMessageTransport? transport,
+        IMessageSerializer? messageSerializer,
+        ProcessingOptions? processingOptions,
+        Func<Type, Func<IMessageSerializer, IMessage, CancellationToken, ValueTask<byte[]>>>? dynamicSerializerFactory)
         : base(logger, timeProvider, maxDegreeOfParallelism: Environment.ProcessorCount, boundedCapacity: 100)
     {
         var configuredMaxDeliveries = processingOptions?.ExternalOutboxMaxConcurrency ?? 4;
@@ -54,11 +74,36 @@ public class OutboxProcessor : PollingBackgroundServiceBase<OutboxWorkItem>, IOu
         _maxExternalDeliveries = Math.Min(configuredMaxDeliveries, Environment.ProcessorCount);
         _outboxStorage = outboxStorage;
         _externalStorage = outboxStorage as IExternalOutboxStorage;
-        if (_externalStorage?.SupportsExternalClaims == true && transport is IConfirmedQueueTransport confirmedTransport && messageSerializer is not null)
-            _externalDelivery = new ExternalOutboxDelivery(_externalStorage, confirmedTransport, messageSerializer, timeProvider, logger);
-        _serviceProvider = serviceProvider;
+        _serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        if (_externalStorage?.SupportsExternalClaims == true && transport is IConfirmedQueueTransport confirmedTransport && messageSerializer is not null)
+        {
+            _externalDelivery = new ExternalOutboxDelivery(
+                _externalStorage,
+                confirmedTransport,
+                messageSerializer,
+                _timeProvider,
+                logger,
+                _serviceProvider.GetService<IMessageSerializationDispatcher>(),
+                dynamicSerializerFactory);
+        }
     }
+
+#if NETCOREAPP3_0_OR_GREATER
+    /// <summary>
+    /// Creates a NativeAOT-compatible <see cref="OutboxProcessor"/> that avoids dynamic <c>MakeGenericMethod</c> dispatch.
+    /// Register <see cref="IMessageSerializationDispatcher"/> via <c>AddGeneratedSerializationDispatcher()</c> for concrete-type external serialization.
+    /// </summary>
+    public static OutboxProcessor CreateAot(
+        IOutboxStorage outboxStorage,
+        IServiceProvider serviceProvider,
+        ILogger<OutboxProcessor> logger,
+        TimeProvider timeProvider,
+        IMessageTransport? transport = null,
+        IMessageSerializer? messageSerializer = null,
+        ProcessingOptions? processingOptions = null) =>
+        new(outboxStorage, serviceProvider, logger, timeProvider, transport, messageSerializer, processingOptions, dynamicSerializerFactory: null);
+#endif
     /// <summary>
     /// Executes publish to outbox async.
     /// </summary>

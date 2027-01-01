@@ -1,4 +1,7 @@
 using System.Runtime.CompilerServices;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Runtime.ExceptionServices;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Commands;
@@ -38,6 +41,8 @@ public class CommandProcessor : ICommandProcessor, IProcessor, ITypedCommandSend
     private readonly ProcessorMetricsCollector _metrics;
     private readonly IdempotencyDecorator? _idempotency;
     private readonly IdempotencyDecorator? _responseIdempotency;
+    private readonly Func<Type, CommandHandlerInvokerCache.CommandInvoker>? _getDynamicCommandInvoker;
+    private readonly Func<Type, Type, CommandHandlerInvokerCache.DynamicResponseInvoker>? _getDynamicResponseInvoker;
     private SingleCommandCache? _lastCommandCache;
 #if NETCOREAPP3_0_OR_GREATER
     private readonly bool _useGeneratedDispatch;
@@ -52,27 +57,61 @@ public class CommandProcessor : ICommandProcessor, IProcessor, ITypedCommandSend
     /// <summary>
     /// Initializes a new instance of the <see cref="CommandProcessor"/> class.
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic command handler dispatch uses MakeGenericType/MakeGenericMethod. Use CommandProcessor.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic command handler dispatch uses MakeGenericMethod. Use CommandProcessor.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     public CommandProcessor(
         IServiceProvider serviceProvider,
         ILogger<CommandProcessor>? logger = null,
         TimeProvider? timeProvider = null,
         ProcessingOptions? processingOptions = null)
 #if NETCOREAPP3_0_OR_GREATER
-        : this(serviceProvider, !RuntimeFeature.IsDynamicCodeSupported, logger, timeProvider, processingOptions)
+        : this(serviceProvider, !RuntimeFeature.IsDynamicCodeSupported, CommandHandlerInvokerCache.Get, CommandHandlerInvokerCache.GetDynamicResponse, logger, timeProvider, processingOptions)
     {
     }
 
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic command handler dispatch uses MakeGenericType/MakeGenericMethod. Use CommandProcessor.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic command handler dispatch uses MakeGenericMethod. Use CommandProcessor.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     internal CommandProcessor(
         IServiceProvider serviceProvider,
         bool useGeneratedDispatch,
         ILogger<CommandProcessor>? logger = null,
         TimeProvider? timeProvider = null,
         ProcessingOptions? processingOptions = null)
+        : this(serviceProvider, useGeneratedDispatch, CommandHandlerInvokerCache.Get, CommandHandlerInvokerCache.GetDynamicResponse, logger, timeProvider, processingOptions)
+    {
+    }
+
+    private CommandProcessor(
+        IServiceProvider serviceProvider,
+        bool useGeneratedDispatch,
+        Func<Type, CommandHandlerInvokerCache.CommandInvoker>? getDynamicCommandInvoker,
+        Func<Type, Type, CommandHandlerInvokerCache.DynamicResponseInvoker>? getDynamicResponseInvoker,
+        ILogger<CommandProcessor>? logger,
+        TimeProvider? timeProvider,
+        ProcessingOptions? processingOptions)
+#else
+        : this(serviceProvider, CommandHandlerInvokerCache.Get, CommandHandlerInvokerCache.GetDynamicResponse, logger, timeProvider, processingOptions)
+    {
+    }
+
+    private CommandProcessor(
+        IServiceProvider serviceProvider,
+        Func<Type, CommandHandlerInvokerCache.CommandInvoker>? getDynamicCommandInvoker,
+        Func<Type, Type, CommandHandlerInvokerCache.DynamicResponseInvoker>? getDynamicResponseInvoker,
+        ILogger<CommandProcessor>? logger,
+        TimeProvider? timeProvider,
+        ProcessingOptions? processingOptions)
 #endif
     {
         _serviceProvider = serviceProvider;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<CommandProcessor>.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _getDynamicCommandInvoker = getDynamicCommandInvoker;
+        _getDynamicResponseInvoker = getDynamicResponseInvoker;
 #if NETCOREAPP3_0_OR_GREATER
         _useGeneratedDispatch = useGeneratedDispatch;
 #endif
@@ -83,6 +122,18 @@ public class CommandProcessor : ICommandProcessor, IProcessor, ITypedCommandSend
             ? null
             : CreateIdempotency(serviceProvider, _timeProvider, ResponseCommandHandlerStep.Instance);
     }
+
+#if NETCOREAPP3_0_OR_GREATER
+    /// <summary>
+    /// Creates a NativeAOT-compatible <see cref="CommandProcessor"/> that dispatches exclusively through generated handlers.
+    /// </summary>
+    public static CommandProcessor CreateAot(
+        IServiceProvider serviceProvider,
+        ILogger<CommandProcessor>? logger = null,
+        TimeProvider? timeProvider = null,
+        ProcessingOptions? processingOptions = null) =>
+        new(serviceProvider, useGeneratedDispatch: true, getDynamicCommandInvoker: null, getDynamicResponseInvoker: null, logger, timeProvider, processingOptions);
+#endif
 
     private static SemaphoreSlim? CreateConcurrencyGate(ProcessingOptions? processingOptions)
     {
@@ -120,7 +171,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, ITypedCommandSend
             return cached.Invoker;
         }
 
-        var invoker = CommandHandlerInvokerCache.Get(commandType);
+        var invoker = _getDynamicCommandInvoker!(commandType);
         Volatile.Write(ref _lastCommandCache, new SingleCommandCache(commandType, invoker));
         return invoker;
     }
@@ -147,25 +198,17 @@ public class CommandProcessor : ICommandProcessor, IProcessor, ITypedCommandSend
         try
         {
 #if NETCOREAPP3_0_OR_GREATER
-            if (RuntimeFeature.IsDynamicCodeSupported)
+            if (_getDynamicCommandInvoker is not null && !_useGeneratedDispatch && RuntimeFeature.IsDynamicCodeSupported)
             {
-                if (_useGeneratedDispatch)
-                {
-                    // Resolve before waiting to preserve handler lifetime and failure ordering.
-                    (handler, handlerType, generatedInvoker) = ResolveGeneratedCommandHandler(command);
-                }
-                else
-                {
-                    var invoker = GetCommandInvoker(command.GetType());
-                    handler = _serviceProvider.GetService(invoker.HandlerType)
-                        ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
-                    handlerType = invoker.HandlerType;
-                    dynamicInvoker = invoker.Invoke;
-                }
+                var invoker = GetCommandInvoker(command.GetType());
+                handler = _serviceProvider.GetService(invoker.HandlerType)
+                    ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+                handlerType = invoker.HandlerType;
+                dynamicInvoker = invoker.Invoke;
             }
             else
             {
-                // NativeAOT trims the RuntimeFeature.IsDynamicCodeSupported branch above so CommandHandlerInvokerCache stays unreachable.
+                // Resolve before waiting to preserve handler lifetime and failure ordering.
                 (handler, handlerType, generatedInvoker) = ResolveGeneratedCommandHandler(command);
             }
 #else
@@ -576,34 +619,26 @@ public class CommandProcessor : ICommandProcessor, IProcessor, ITypedCommandSend
 
         object handler;
         Type handlerType;
-        Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker = null;
+        Func<object, object, CancellationToken, Task>? dynamicInvoker = null;
         Func<object, object, CancellationToken, Task<TResponse>>? generatedInvoker = null;
         try
         {
 #if NETCOREAPP3_0_OR_GREATER
-            if (RuntimeFeature.IsDynamicCodeSupported)
+            if (_getDynamicResponseInvoker is not null && !_useGeneratedDispatch && RuntimeFeature.IsDynamicCodeSupported)
             {
-                if (_useGeneratedDispatch)
-                {
-                    // Resolve before waiting to preserve handler lifetime and failure ordering.
-                    (handler, handlerType, generatedInvoker) = ResolveGeneratedResponseCommandHandler<TResponse>(command);
-                }
-                else
-                {
-                    var invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
-                    handler = _serviceProvider.GetService(invoker.HandlerType)
-                        ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
-                    handlerType = invoker.HandlerType;
-                    dynamicInvoker = invoker.Invoke;
-                }
+                var invoker = _getDynamicResponseInvoker(command.GetType(), typeof(TResponse));
+                handler = _serviceProvider.GetService(invoker.HandlerType)
+                    ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
+                handlerType = invoker.HandlerType;
+                dynamicInvoker = invoker.Invoke;
             }
             else
             {
-                // NativeAOT trims the RuntimeFeature.IsDynamicCodeSupported branch above so CommandHandlerInvokerCache stays unreachable.
+                // Resolve before waiting to preserve handler lifetime and failure ordering.
                 (handler, handlerType, generatedInvoker) = ResolveGeneratedResponseCommandHandler<TResponse>(command);
             }
 #else
-            var invoker = CommandHandlerInvokerCache.GetResponse<TResponse>(command.GetType());
+            var invoker = _getDynamicResponseInvoker!(command.GetType(), typeof(TResponse));
             handler = _serviceProvider.GetService(invoker.HandlerType)
                 ?? throw new InvalidOperationException($"No handler found for command type {command.GetType().Name}");
             handlerType = invoker.HandlerType;
@@ -891,7 +926,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, ITypedCommandSend
 
     private async Task<TResponse> SendSlowAsync<TResponse>(ICommand<TResponse> command, object handler,
         Type handlerType,
-        Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task>? dynamicInvoker,
         Func<object, object, CancellationToken, Task<TResponse>>? generatedInvoker,
         CancellationToken cancellationToken)
     {
@@ -971,12 +1006,12 @@ public class CommandProcessor : ICommandProcessor, IProcessor, ITypedCommandSend
             : dynamicInvoker!(handler, command, cancellationToken);
 
     private static Task<TResponse> InvokeResponseCommand<TResponse>(object handler, ICommand<TResponse> command,
-        Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task>? dynamicInvoker,
         Func<object, object, CancellationToken, Task<TResponse>>? generatedInvoker,
         CancellationToken cancellationToken) =>
         generatedInvoker is not null
             ? generatedInvoker(handler, command, cancellationToken)
-            : dynamicInvoker!(handler, command, cancellationToken);
+            : (Task<TResponse>)dynamicInvoker!(handler, command, cancellationToken);
 
 #if NETCOREAPP3_0_OR_GREATER
     private (object Handler, Type HandlerType, Func<object, object, CancellationToken, Task> Invoke) ResolveGeneratedCommandHandler(ICommand command)
@@ -1131,7 +1166,7 @@ public class CommandProcessor : ICommandProcessor, IProcessor, ITypedCommandSend
     }
 
     private sealed class ResponseInvocation<TResponse>(object handler,
-        Func<object, ICommand<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task>? dynamicInvoker,
         Func<object, object, CancellationToken, Task<TResponse>>? generatedInvoker)
         : IResponseInvocation
     {

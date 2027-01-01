@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.ErrorHandling;
 using HeroMessaging.Abstractions.Sagas;
@@ -17,6 +20,9 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
     /// <summary>
     /// Use PostgreSQL for all storage needs with default options
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UsePostgreSqlAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UsePostgreSql(this IHeroMessagingBuilder builder, string connectionString)
     {
         var options = new PostgreSqlStorageOptions { ConnectionString = connectionString };
@@ -26,6 +32,9 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
     /// <summary>
     /// Use PostgreSQL for all storage needs with custom options
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UsePostgreSqlAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UsePostgreSql(this IHeroMessagingBuilder builder, PostgreSqlStorageOptions options)
     {
         var services = builder.Services;
@@ -42,6 +51,9 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
     /// <summary>
     /// Use PostgreSQL for all storage with configuration action
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UsePostgreSqlAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UsePostgreSql(this IHeroMessagingBuilder builder, string connectionString, Action<PostgreSqlStorageOptions> configure)
     {
         var options = new PostgreSqlStorageOptions { ConnectionString = connectionString };
@@ -50,8 +62,30 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
     }
 
     /// <summary>
+    /// NativeAOT-compatible PostgreSQL registration requiring an explicit <see cref="IMessageTypeResolver"/>
+    /// (via <see cref="PostgreSqlStorageOptions.MessageTypeResolver"/> or DI, such as <c>AddGeneratedMessageTypeResolver()</c>).
+    /// </summary>
+    public static IHeroMessagingBuilder UsePostgreSqlAot(this IHeroMessagingBuilder builder, PostgreSqlStorageOptions options)
+    {
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        if (options is null) throw new ArgumentNullException(nameof(options));
+        var services = builder.Services;
+
+        services.AddSingleton(options);
+        services.AddSingleton<IMessageStorage>(sp => PostgreSqlMessageStorage.CreateAot(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), options.MessageTypeResolver ?? sp.GetRequiredService<IMessageTypeResolver>()));
+        services.AddSingleton<IOutboxStorage>(sp => PostgreSqlOutboxStorage.CreateAot(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), options.MessageTypeResolver ?? sp.GetRequiredService<IMessageTypeResolver>()));
+        services.AddSingleton<IInboxStorage>(sp => PostgreSqlInboxStorage.CreateAot(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), options.MessageTypeResolver ?? sp.GetRequiredService<IMessageTypeResolver>()));
+        services.AddSingleton<IDeadLetterQueue>(sp => new PostgreSqlDeadLetterQueue(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>()));
+
+        return builder;
+    }
+
+    /// <summary>
     /// Use PostgreSQL for message storage only
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UsePostgreSqlAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UsePostgreSqlMessageStorage(this IHeroMessagingBuilder builder, PostgreSqlStorageOptions options)
     {
         var services = builder.Services;
@@ -62,6 +96,9 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
     /// <summary>
     /// Use PostgreSQL for outbox pattern
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UsePostgreSqlAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UsePostgreSqlOutbox(this IHeroMessagingBuilder builder, PostgreSqlStorageOptions options)
     {
         var services = builder.Services;
@@ -72,6 +109,9 @@ public static class ExtensionsToIHeroMessagingBuilderForPostgreSql
     /// <summary>
     /// Use PostgreSQL for the durable inbox pattern.
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback message type resolution uses Type.GetType(string). Use UsePostgreSqlAot(...) with AddGeneratedMessageTypeResolver() for NativeAOT.")]
+#endif
     public static IHeroMessagingBuilder UsePostgreSqlInbox(this IHeroMessagingBuilder builder, PostgreSqlStorageOptions options)
     {
         builder.Services.AddSingleton<IInboxStorage>(sp => new PostgreSqlInboxStorage(options, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<IJsonSerializer>(), null, null, null, sp.GetService<IMessageTypeResolver>()));

@@ -1,6 +1,11 @@
 #if NET6_0_OR_GREATER
 using System.Diagnostics.CodeAnalysis;
 #endif
+#if NET8_0_OR_GREATER
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using Microsoft.Extensions.Logging.Abstractions;
+#endif
 using System.Reflection;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Configuration;
@@ -22,16 +27,129 @@ namespace HeroMessaging.Configuration;
 /// Represents the hero messaging builder type.
 /// </summary>
 
-public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingBuilder
+public class HeroMessagingBuilder : IHeroMessagingBuilder
 {
     /// <summary>
     /// Gets services.
     /// </summary>
-    public IServiceCollection Services { get; } = services;
+    public IServiceCollection Services { get; }
     private readonly List<Action<IServiceCollection>> _assemblyScanners = [];
     private readonly List<IMessagingPlugin> _plugins = [];
     private readonly ProcessingOptions _processingOptions = new();
     private readonly EventBusOptions _eventBusOptions = new();
+    private readonly Action<IServiceCollection> _registerJsonSerializer;
+    private readonly Action<IServiceCollection> _registerMediatorProcessors;
+    private readonly Action<IServiceCollection> _registerEventBus;
+    private readonly Action<IServiceCollection> _registerOutboxProcessor;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="HeroMessagingBuilder"/> class using dynamic JIT dispatch defaults.
+    /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Default HeroMessagingBuilder registers dynamic JIT processors and reflection-based JSON metadata. Use HeroMessagingBuilder.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Default HeroMessagingBuilder registers dynamic JIT processors and reflection-based JSON metadata. Use HeroMessagingBuilder.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
+    public HeroMessagingBuilder(IServiceCollection services)
+        : this(
+            services,
+            static s => s.AddSingleton<IJsonSerializer>(sp => new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>())),
+            static s =>
+            {
+                s.AddSingleton<ICommandProcessor, CommandProcessor>();
+                s.AddSingleton<IQueryProcessor, QueryProcessor>();
+            },
+            static s => s.AddSingleton<IEventBus, EventBus>(),
+            static s => s.AddSingleton<IOutboxProcessor, OutboxProcessor>())
+    {
+    }
+
+    private HeroMessagingBuilder(
+        IServiceCollection services,
+        Action<IServiceCollection> registerJsonSerializer,
+        Action<IServiceCollection> registerMediatorProcessors,
+        Action<IServiceCollection> registerEventBus,
+        Action<IServiceCollection> registerOutboxProcessor)
+    {
+        Services = services ?? throw new ArgumentNullException(nameof(services));
+        _registerJsonSerializer = registerJsonSerializer;
+        _registerMediatorProcessors = registerMediatorProcessors;
+        _registerEventBus = registerEventBus;
+        _registerOutboxProcessor = registerOutboxProcessor;
+    }
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Creates a NativeAOT-compatible <see cref="HeroMessagingBuilder"/> using a source-generated <see cref="JsonSerializerContext"/>
+    /// and generated-dispatch processors.
+    /// </summary>
+    public static HeroMessagingBuilder CreateAot(IServiceCollection services, JsonSerializerContext jsonContext)
+    {
+        ArgumentNullException.ThrowIfNull(jsonContext);
+        return new HeroMessagingBuilder(
+            services,
+            s => s.AddSingleton<IJsonSerializer>(sp => new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>(), jsonContext)),
+            static s =>
+            {
+                s.AddSingleton<ICommandProcessor>(sp => CommandProcessor.CreateAot(
+                    sp,
+                    sp.GetService<ILogger<CommandProcessor>>(),
+                    sp.GetService<TimeProvider>(),
+                    sp.GetService<ProcessingOptions>()));
+                s.AddSingleton<IQueryProcessor>(sp => QueryProcessor.CreateAot(
+                    sp,
+                    sp.GetService<ILogger<QueryProcessor>>(),
+                    sp.GetService<TimeProvider>()));
+            },
+            static s => s.AddSingleton<IEventBus>(sp => EventBus.CreateAot(
+                sp,
+                sp.GetService<ILogger<EventBus>>(),
+                sp.GetService<EventBusOptions>())),
+            static s => s.AddSingleton<IOutboxProcessor>(sp => OutboxProcessor.CreateAot(
+                sp.GetRequiredService<IOutboxStorage>(),
+                sp,
+                sp.GetService<ILogger<OutboxProcessor>>() ?? NullLogger<OutboxProcessor>.Instance,
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetService<HeroMessaging.Abstractions.Transport.IMessageTransport>(),
+                sp.GetService<HeroMessaging.Abstractions.Serialization.IMessageSerializer>(),
+                sp.GetService<ProcessingOptions>())));
+    }
+
+    /// <summary>
+    /// Creates a NativeAOT-compatible <see cref="HeroMessagingBuilder"/> using an explicit <see cref="IJsonTypeInfoResolver"/>
+    /// and generated-dispatch processors.
+    /// </summary>
+    public static HeroMessagingBuilder CreateAot(IServiceCollection services, IJsonTypeInfoResolver typeInfoResolver)
+    {
+        ArgumentNullException.ThrowIfNull(typeInfoResolver);
+        return new HeroMessagingBuilder(
+            services,
+            s => s.AddSingleton<IJsonSerializer>(sp => new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>(), typeInfoResolver)),
+            static s =>
+            {
+                s.AddSingleton<ICommandProcessor>(sp => CommandProcessor.CreateAot(
+                    sp,
+                    sp.GetService<ILogger<CommandProcessor>>(),
+                    sp.GetService<TimeProvider>(),
+                    sp.GetService<ProcessingOptions>()));
+                s.AddSingleton<IQueryProcessor>(sp => QueryProcessor.CreateAot(
+                    sp,
+                    sp.GetService<ILogger<QueryProcessor>>(),
+                    sp.GetService<TimeProvider>()));
+            },
+            static s => s.AddSingleton<IEventBus>(sp => EventBus.CreateAot(
+                sp,
+                sp.GetService<ILogger<EventBus>>(),
+                sp.GetService<EventBusOptions>())),
+            static s => s.AddSingleton<IOutboxProcessor>(sp => OutboxProcessor.CreateAot(
+                sp.GetRequiredService<IOutboxStorage>(),
+                sp,
+                sp.GetService<ILogger<OutboxProcessor>>() ?? NullLogger<OutboxProcessor>.Instance,
+                sp.GetRequiredService<TimeProvider>(),
+                sp.GetService<HeroMessaging.Abstractions.Transport.IMessageTransport>(),
+                sp.GetService<HeroMessaging.Abstractions.Serialization.IMessageSerializer>(),
+                sp.GetService<ProcessingOptions>())));
+    }
+#endif
 
     private bool _withMediator;
     private bool _withEventBus;
@@ -303,8 +421,7 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
 
         if (!Services.Any(s => s.ServiceType == typeof(IJsonSerializer)))
         {
-            Services.AddSingleton<IJsonSerializer>(sp =>
-                new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>()));
+            _registerJsonSerializer(Services);
         }
 
         Services.AddSingleton(_processingOptions);
@@ -315,15 +432,14 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
 
         if (_withMediator || dispatchesPersistedMessages)
         {
-            Services.AddSingleton<ICommandProcessor, CommandProcessor>();
-            Services.AddSingleton<IQueryProcessor, QueryProcessor>();
+            _registerMediatorProcessors(Services);
         }
 
         if (_withEventBus || dispatchesPersistedMessages)
         {
             // Register the pipeline-based EventBus
             Services.AddSingleton(_eventBusOptions);
-            Services.AddSingleton<IEventBus, EventBus>();
+            _registerEventBus(Services);
 
             // Register pipeline services
             Services.AddMessageProcessingPipeline();
@@ -336,7 +452,7 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
 
         if (_withOutbox)
         {
-            Services.AddSingleton<IOutboxProcessor, OutboxProcessor>();
+            _registerOutboxProcessor(Services);
             Services.AddHostedService<OutboxHostedService>();
         }
 

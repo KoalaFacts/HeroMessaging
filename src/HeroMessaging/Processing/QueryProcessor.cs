@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using HeroMessaging.Abstractions;
@@ -33,6 +36,7 @@ public class QueryProcessor : IQueryProcessor, IProcessor, ITypedQuerySender, IA
     private readonly TimeProvider _timeProvider;
     private readonly ProcessorMetricsCollector _metrics;
     private readonly IdempotencyDecorator? _idempotency;
+    private readonly Func<Type, Type, QueryHandlerInvokerCache.DynamicQueryInvoker>? _getDynamicQueryInvoker;
     private const string QueryInvocationKey = "HeroMessaging.QueryProcessor.Invocation";
     private volatile bool _isRunning = true;
 
@@ -42,16 +46,38 @@ public class QueryProcessor : IQueryProcessor, IProcessor, ITypedQuerySender, IA
     public bool IsRunning => _isRunning;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="QueryProcessor"/> class.
+    /// Initializes a new instance of the <see cref="QueryProcessor"/> class with dynamic JIT query dispatch.
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic query handler dispatch uses MakeGenericType/MakeGenericMethod. Use QueryProcessor.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic query handler dispatch uses MakeGenericMethod. Use QueryProcessor.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     public QueryProcessor(IServiceProvider serviceProvider, ILogger<QueryProcessor>? logger = null, TimeProvider? timeProvider = null)
+        : this(serviceProvider, QueryHandlerInvokerCache.GetDynamic, logger, timeProvider)
+    {
+    }
+
+    private QueryProcessor(
+        IServiceProvider serviceProvider,
+        Func<Type, Type, QueryHandlerInvokerCache.DynamicQueryInvoker>? getDynamicQueryInvoker,
+        ILogger<QueryProcessor>? logger,
+        TimeProvider? timeProvider)
     {
         _serviceProvider = serviceProvider;
+        _getDynamicQueryInvoker = getDynamicQueryInvoker;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<QueryProcessor>.Instance;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _metrics = new ProcessorMetricsCollector(_timeProvider);
         _idempotency = CreateIdempotency(serviceProvider, _timeProvider);
     }
+
+#if NETCOREAPP3_0_OR_GREATER
+    /// <summary>
+    /// Creates a NativeAOT-compatible <see cref="QueryProcessor"/> that dispatches exclusively through generated handlers.
+    /// </summary>
+    public static QueryProcessor CreateAot(IServiceProvider serviceProvider, ILogger<QueryProcessor>? logger = null, TimeProvider? timeProvider = null) =>
+        new(serviceProvider, getDynamicQueryInvoker: null, logger, timeProvider);
+#endif
 
     /// <summary>
     /// Executes send async.
@@ -69,12 +95,12 @@ public class QueryProcessor : IQueryProcessor, IProcessor, ITypedQuerySender, IA
         }
 
         object? handler = null;
-        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker = null;
+        Func<object, object, CancellationToken, Task>? dynamicInvoker = null;
         Func<object, CancellationToken, Task<TResponse>>? generated = null;
         try
         {
 #if NETCOREAPP3_0_OR_GREATER
-            if (RuntimeFeature.IsDynamicCodeSupported)
+            if (_getDynamicQueryInvoker is not null && RuntimeFeature.IsDynamicCodeSupported)
             {
                 // Preserve the existing manual-registration path on JIT runtimes with cached typed delegates.
                 (handler, dynamicInvoker) = ResolveDynamicHandler(query);
@@ -256,11 +282,11 @@ public class QueryProcessor : IQueryProcessor, IProcessor, ITypedQuerySender, IA
     }
 
     private static Task<TResponse> Invoke<TResponse>(IQuery<TResponse> query, object? handler,
-        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task>? dynamicInvoker,
         Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken) =>
         generated is not null
             ? generated(query, cancellationToken)
-            : dynamicInvoker!(handler!, query, cancellationToken);
+            : (Task<TResponse>)dynamicInvoker!(handler!, query, cancellationToken);
 
     private async Task<TResponse> InvokeIdempotentAsync<TResponse>(IQuery<TResponse> query,
         IQueryInvocation invocation, CancellationToken cancellationToken)
@@ -300,7 +326,7 @@ public class QueryProcessor : IQueryProcessor, IProcessor, ITypedQuerySender, IA
     }
 
     private sealed class QueryInvocation<TResponse>(object? handler,
-        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
+        Func<object, object, CancellationToken, Task>? dynamicInvoker,
         Func<object, CancellationToken, Task<TResponse>>? generated) : IQueryInvocation
     {
         public async Task<object?> InvokeAsync(IMessage query, CancellationToken cancellationToken) =>
@@ -357,9 +383,9 @@ public class QueryProcessor : IQueryProcessor, IProcessor, ITypedQuerySender, IA
     }
 #endif
 
-    private (object Handler, Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>> Invoke) ResolveDynamicHandler<TResponse>(IQuery<TResponse> query)
+    private (object Handler, Func<object, object, CancellationToken, Task> Invoke) ResolveDynamicHandler<TResponse>(IQuery<TResponse> query)
     {
-        var invoker = QueryHandlerInvokerCache.Get<TResponse>(query.GetType());
+        var invoker = _getDynamicQueryInvoker!(query.GetType(), typeof(TResponse));
         var handler = _serviceProvider.GetService(invoker.HandlerType)
             ?? throw new InvalidOperationException($"No handler found for query type {query.GetType().Name}");
         return (handler, invoker.Invoke);
