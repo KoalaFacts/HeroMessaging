@@ -343,6 +343,8 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
 
     private AesGcm RentAesGcm()
     {
+        ThrowIfDisposed();
+
         var fast = Interlocked.Exchange(ref _fastAes, null);
         if (fast is not null)
         {

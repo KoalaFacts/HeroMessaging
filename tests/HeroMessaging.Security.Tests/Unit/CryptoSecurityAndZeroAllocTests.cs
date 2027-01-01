@@ -168,6 +168,7 @@ public sealed class CryptoSecurityAndZeroAllocTests
         var encryptor = AesGcmMessageEncryptor.CreateWithRandomKey();
         var context = new SecurityContext(TimeProvider.System);
         var plaintext = Encoding.UTF8.GetBytes("concurrent pooled aes-gcm payload");
+        using var started = new CountdownEvent(16);
 
         var tasks = Enumerable.Range(0, 16).Select(async _ =>
         {
@@ -176,22 +177,36 @@ public sealed class CryptoSecurityAndZeroAllocTests
             var iv = new byte[encryptor.IVSize];
             var tag = new byte[encryptor.TagSize];
 
-            for (var i = 0; i < 100; i++)
+            started.Signal();
+            for (var i = 0; i < 200; i++)
             {
-                encryptor.Encrypt(plaintext, ciphertext, iv, tag, context);
-                encryptor.Decrypt(ciphertext, iv, tag, decrypted, context);
-                Assert.Equal(plaintext, decrypted);
-            }
+                try
+                {
+                    encryptor.Encrypt(plaintext, ciphertext, iv, tag, context);
+                    encryptor.Decrypt(ciphertext, iv, tag, decrypted, context);
+                    Assert.Equal(plaintext, decrypted);
 
-            var encrypted = await encryptor.EncryptAsync(plaintext, context, ct);
-            var roundTrip = await encryptor.DecryptAsync(encrypted, context, ct);
-            Assert.Equal(plaintext, roundTrip);
-        });
+                    if ((i & 31) == 0)
+                    {
+                        var encrypted = await encryptor.EncryptAsync(plaintext, context, ct);
+                        var roundTrip = await encryptor.DecryptAsync(encrypted, context, ct);
+                        Assert.Equal(plaintext, roundTrip);
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Expected once concurrent Dispose() completes.
+                    return;
+                }
+            }
+        }).ToArray();
+
+        // Overlap concurrent Dispose() while worker tasks are actively renting/returning handles.
+        Assert.True(started.Wait(TimeSpan.FromSeconds(5), ct));
+        encryptor.Dispose();
+        encryptor.Dispose();
 
         await Task.WhenAll(tasks);
-
-        encryptor.Dispose();
-        encryptor.Dispose();
 
         await Assert.ThrowsAsync<ObjectDisposedException>(() => encryptor.EncryptAsync(plaintext, context, ct));
         Assert.Throws<ObjectDisposedException>(() =>

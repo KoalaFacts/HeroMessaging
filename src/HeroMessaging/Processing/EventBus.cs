@@ -179,9 +179,10 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     {
         var taskCount = 0;
         var handlerCount = postedCount;
-        var taskArray = ArrayPool<Task<bool>>.Shared.Rent(DefaultTaskArraySize);
+        Task<bool>[]? taskArray = null;
         try
         {
+            taskArray = ArrayPool<Task<bool>>.Shared.Rent(DefaultTaskArraySize);
             taskArray[taskCount++] = _processingBlock.SendAsync(pendingEnvelope, cancellationToken);
             handlerCount++;
 
@@ -215,7 +216,10 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         finally
         {
             enumerator.Dispose();
-            ArrayPool<Task<bool>>.Shared.Return(taskArray, clearArray: true);
+            if (taskArray is not null)
+            {
+                ArrayPool<Task<bool>>.Shared.Return(taskArray, clearArray: true);
+            }
         }
     }
 
@@ -388,16 +392,18 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
     private async Task CompleteEventWithPipelineAsync(EventEnvelope envelope, ValueTask<ProcessingResult> processTask)
     {
+        ProcessingResult result;
         try
         {
-            var result = await processTask.ConfigureAwait(false);
-            FinishEventWithPipeline(envelope, result);
+            result = await processTask.ConfigureAwait(false);
         }
         catch
         {
             ReturnEnvelope(envelope);
             throw;
         }
+
+        FinishEventWithPipeline(envelope, result);
     }
 
     private void FinishEventWithPipeline(EventEnvelope envelope, ProcessingResult result)
