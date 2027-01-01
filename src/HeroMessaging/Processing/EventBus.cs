@@ -40,7 +40,12 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
     private readonly Channel<EventEnvelope> _channel;
     private readonly int _boundedCapacity;
-    private readonly ConcurrentQueue<TaskCompletionSource<bool>> _waiters = new();
+#if NET9_0_OR_GREATER
+    private readonly Lock _waitersLock = new();
+#else
+    private readonly object _waitersLock = new();
+#endif
+    private readonly LinkedList<TaskCompletionSource<bool>> _waiters = new();
     private readonly TaskCompletionSource<bool> _workersDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Exception? _faultException;
 
@@ -568,8 +573,21 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
     private void WakeOneWaiter()
     {
-        while (_waiters.TryDequeue(out var waiter))
+        while (true)
         {
+            TaskCompletionSource<bool> waiter;
+            lock (_waitersLock)
+            {
+                var first = _waiters.First;
+                if (first is null)
+                {
+                    return;
+                }
+
+                _waiters.RemoveFirst();
+                waiter = first.Value;
+            }
+
             if (waiter.TrySetResult(true))
             {
                 return;
@@ -579,17 +597,38 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
     private void RejectAllWaiters()
     {
-        while (_waiters.TryDequeue(out var waiter))
+        List<TaskCompletionSource<bool>>? toReject = null;
+        lock (_waitersLock)
         {
-            waiter.TrySetResult(false);
+            while (_waiters.First is { } first)
+            {
+                _waiters.RemoveFirst();
+                (toReject ??= []).Add(first.Value);
+            }
+        }
+
+        if (toReject is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < toReject.Count; i++)
+        {
+            toReject[i].TrySetResult(false);
         }
     }
 
-    private void PruneCompletedWaiters()
+    private bool RemoveWaiterNode(LinkedListNode<TaskCompletionSource<bool>> node)
     {
-        while (_waiters.TryPeek(out var head) && head.Task.IsCompleted)
+        lock (_waitersLock)
         {
-            _waiters.TryDequeue(out _);
+            if (node.List is null)
+            {
+                return false;
+            }
+
+            _waiters.Remove(node);
+            return true;
         }
     }
 
@@ -608,27 +647,28 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             }
 
             var waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _waiters.Enqueue(waiter);
+            var node = new LinkedListNode<TaskCompletionSource<bool>>(waiter);
+            lock (_waitersLock)
+            {
+                _waiters.AddLast(node);
+            }
+
             Interlocked.Increment(ref _waitingProducers);
             try
             {
                 if (IsClosed())
                 {
+                    RemoveWaiterNode(node);
                     waiter.TrySetResult(false);
-                    PruneCompletedWaiters();
                     return false;
                 }
 
                 if (TryAcquireCapacity())
                 {
-                    // Mark stale waiter as handled; if ReleaseCapacity already targeted it, pass wakeup forward.
-                    if (!waiter.TrySetResult(false))
+                    // If WakeOneWaiter already popped this node and won TrySetResult(true), pass the wakeup forward.
+                    if (!RemoveWaiterNode(node) && !waiter.TrySetResult(false))
                     {
                         WakeOneWaiter();
-                    }
-                    else
-                    {
-                        PruneCompletedWaiters();
                     }
 
                     return true;
@@ -654,7 +694,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                     }
                     catch (OperationCanceledException)
                     {
-                        PruneCompletedWaiters();
+                        RemoveWaiterNode(node);
                         throw new OperationCanceledException(cancellationToken);
                     }
                 }
