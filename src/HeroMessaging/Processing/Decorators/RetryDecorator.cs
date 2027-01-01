@@ -19,16 +19,84 @@ public class RetryDecorator(
 {
     private readonly ILogger<RetryDecorator> _logger = logger;
     private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-    private readonly IRetryPolicy _retryPolicy = retryPolicy ?? new ExponentialBackoffRetryPolicy();
+    private readonly IRetryPolicy _retryPolicy = retryPolicy ?? ExponentialBackoffRetryPolicy.Default;
     /// <summary>
     /// Executes process async.
     /// </summary>
 
-    public override async ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
+    public override ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
     {
-        var retryCount = 0;
         var maxRetries = _retryPolicy.MaxRetries;
-        Exception? lastException = null;
+        try
+        {
+            var firstAttempt = _inner.ProcessAsync(message, context, cancellationToken);
+            if (firstAttempt.IsCompletedSuccessfully)
+            {
+                var result = firstAttempt.Result;
+                if (result.Success || !_retryPolicy.ShouldRetry(result.Exception, 0))
+                {
+                    return new ValueTask<ProcessingResult>(result);
+                }
+
+                return ProcessAsyncSlow(message, context, maxRetries, result.Exception, startRetryCount: 0, cancellationToken);
+            }
+
+            return AwaitFirstAttemptAsync(message, context, maxRetries, firstAttempt, cancellationToken);
+        }
+        catch (Exception ex) when (_retryPolicy.ShouldRetry(ex, 0))
+        {
+            return ProcessAsyncSlow(message, context, maxRetries, ex, startRetryCount: 0, cancellationToken);
+        }
+    }
+
+    private async ValueTask<ProcessingResult> AwaitFirstAttemptAsync(
+        IMessage message,
+        ProcessingContext context,
+        int maxRetries,
+        ValueTask<ProcessingResult> firstAttempt,
+        CancellationToken cancellationToken)
+    {
+        Exception? lastException;
+        try
+        {
+            var result = await firstAttempt.ConfigureAwait(false);
+            if (result.Success || !_retryPolicy.ShouldRetry(result.Exception, 0))
+            {
+                return result;
+            }
+
+            lastException = result.Exception;
+        }
+        catch (Exception ex) when (_retryPolicy.ShouldRetry(ex, 0))
+        {
+            lastException = ex;
+        }
+
+        return await ProcessAsyncSlow(message, context, maxRetries, lastException, startRetryCount: 0, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async ValueTask<ProcessingResult> ProcessAsyncSlow(
+        IMessage message,
+        ProcessingContext context,
+        int maxRetries,
+        Exception? lastException,
+        int startRetryCount,
+        CancellationToken cancellationToken)
+    {
+        var retryCount = startRetryCount;
+        if (retryCount < maxRetries)
+        {
+            var delay = _retryPolicy.GetRetryDelay(retryCount);
+            _logger.LogWarning("Retry {RetryCount}/{MaxRetries} for message {MessageId} after {DelayMs}ms",
+                retryCount + 1, maxRetries, message.MessageId, delay.TotalMilliseconds);
+
+            context = context.WithRetry(retryCount + 1, context.FirstFailureTime);
+
+            await CompatibilityHelpers.DelayAsync(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
+        }
+
+        retryCount++;
 
         while (retryCount <= maxRetries)
         {
@@ -84,6 +152,8 @@ public class ExponentialBackoffRetryPolicy(
     TimeSpan? maxDelay = null,
     double jitterFactor = RetryDelayCalculator.DefaultJitterFactor) : IRetryPolicy
 {
+    internal static readonly ExponentialBackoffRetryPolicy Default = new();
+
     /// <summary>
     /// Gets max retries.
     /// </summary>

@@ -63,37 +63,37 @@ public class HeroMessagingService(
     /// Executes send async.
     /// </summary>
 
-    public async Task SendAsync(ICommand command, CancellationToken cancellationToken = default)
+    public Task SendAsync(ICommand command, CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _commandsSent);
-        await _commandProcessor.SendAsync(command, cancellationToken).ConfigureAwait(false);
+        return _commandProcessor.SendAsync(command, cancellationToken);
     }
     /// <summary>
     /// Executes send async.
     /// </summary>
 
-    public async Task<TResponse> SendAsync<TResponse>(ICommand<TResponse> command, CancellationToken cancellationToken = default)
+    public Task<TResponse> SendAsync<TResponse>(ICommand<TResponse> command, CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _commandsSent);
-        return await _commandProcessor.SendAsync(command, cancellationToken).ConfigureAwait(false);
+        return _commandProcessor.SendAsync(command, cancellationToken);
     }
     /// <summary>
     /// Executes send async.
     /// </summary>
 
-    public async Task<TResponse> SendAsync<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default)
+    public Task<TResponse> SendAsync<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _queriesSent);
-        return await _queryProcessor.SendAsync(query, cancellationToken).ConfigureAwait(false);
+        return _queryProcessor.SendAsync(query, cancellationToken);
     }
     /// <summary>
     /// Executes publish async.
     /// </summary>
 
-    public async Task PublishAsync(IEvent @event, CancellationToken cancellationToken = default)
+    public Task PublishAsync(IEvent @event, CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _eventsPublished);
-        await _eventBus.PublishAsync(@event, cancellationToken).ConfigureAwait(false);
+        return _eventBus.PublishAsync(@event, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -208,59 +208,59 @@ public class HeroMessagingService(
     /// Executes enqueue async.
     /// </summary>
 
-    public async Task EnqueueAsync(IMessage message, string queueName, EnqueueOptions? options = null, CancellationToken cancellationToken = default)
+    public Task EnqueueAsync(IMessage message, string queueName, EnqueueOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (_queueProcessor == null)
-            throw new InvalidOperationException("Queue functionality is not enabled. Call WithQueues() during configuration.");
+            return Task.FromException(new InvalidOperationException("Queue functionality is not enabled. Call WithQueues() during configuration."));
 
         Interlocked.Increment(ref _messagesQueued);
-        await _queueProcessor.EnqueueAsync(message, queueName, options, cancellationToken).ConfigureAwait(false);
+        return _queueProcessor.EnqueueAsync(message, queueName, options, cancellationToken);
     }
     /// <summary>
     /// Executes start queue async.
     /// </summary>
 
-    public async Task StartQueueAsync(string queueName, CancellationToken cancellationToken = default)
+    public Task StartQueueAsync(string queueName, CancellationToken cancellationToken = default)
     {
         if (_queueProcessor == null)
-            throw new InvalidOperationException("Queue functionality is not enabled. Call WithQueues() during configuration.");
+            return Task.FromException(new InvalidOperationException("Queue functionality is not enabled. Call WithQueues() during configuration."));
 
-        await _queueProcessor.StartQueueAsync(queueName, cancellationToken).ConfigureAwait(false);
+        return _queueProcessor.StartQueueAsync(queueName, cancellationToken);
     }
     /// <summary>
     /// Executes stop queue async.
     /// </summary>
 
-    public async Task StopQueueAsync(string queueName, CancellationToken cancellationToken = default)
+    public Task StopQueueAsync(string queueName, CancellationToken cancellationToken = default)
     {
         if (_queueProcessor == null)
-            throw new InvalidOperationException("Queue functionality is not enabled. Call WithQueues() during configuration.");
+            return Task.FromException(new InvalidOperationException("Queue functionality is not enabled. Call WithQueues() during configuration."));
 
-        await _queueProcessor.StopQueueAsync(queueName, cancellationToken).ConfigureAwait(false);
+        return _queueProcessor.StopQueueAsync(queueName, cancellationToken);
     }
     /// <summary>
     /// Executes publish to outbox async.
     /// </summary>
 
-    public async Task PublishToOutboxAsync(IMessage message, OutboxOptions? options = null, CancellationToken cancellationToken = default)
+    public Task PublishToOutboxAsync(IMessage message, OutboxOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (_outboxProcessor == null)
-            throw new InvalidOperationException("Outbox functionality is not enabled. Call WithOutbox() during configuration.");
+            return Task.FromException(new InvalidOperationException("Outbox functionality is not enabled. Call WithOutbox() during configuration."));
 
         Interlocked.Increment(ref _outboxMessages);
-        await _outboxProcessor.PublishToOutboxAsync(message, options, cancellationToken).ConfigureAwait(false);
+        return _outboxProcessor.PublishToOutboxAsync(message, options, cancellationToken);
     }
     /// <summary>
     /// Executes process incoming async.
     /// </summary>
 
-    public async Task ProcessIncomingAsync(IMessage message, InboxOptions? options = null, CancellationToken cancellationToken = default)
+    public Task ProcessIncomingAsync(IMessage message, InboxOptions? options = null, CancellationToken cancellationToken = default)
     {
         if (_inboxProcessor == null)
-            throw new InvalidOperationException("Inbox functionality is not enabled. Call WithInbox() during configuration.");
+            return Task.FromException(new InvalidOperationException("Inbox functionality is not enabled. Call WithInbox() during configuration."));
 
         Interlocked.Increment(ref _inboxMessages);
-        await _inboxProcessor.ProcessIncomingAsync(message, options, cancellationToken).ConfigureAwait(false);
+        return _inboxProcessor.ProcessIncomingAsync(message, options, cancellationToken);
     }
     /// <summary>
     /// Executes get metrics.

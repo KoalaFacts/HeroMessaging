@@ -127,4 +127,97 @@ public sealed class CryptoSecurityAndZeroAllocTests
 
         Assert.Equal(0, allocated);
     }
+
+    [Fact]
+    public void AesGcmSpanEncryptAndDecrypt_AllocateZeroBytesInSteadyState()
+    {
+        using var encryptor = AesGcmMessageEncryptor.CreateWithRandomKey();
+        var context = new SecurityContext(TimeProvider.System);
+        var plaintext = Encoding.UTF8.GetBytes("zero-allocation aes-gcm hot path payload");
+        var ciphertext = new byte[plaintext.Length];
+        var decrypted = new byte[plaintext.Length];
+        var iv = new byte[encryptor.IVSize];
+        var tag = new byte[encryptor.TagSize];
+
+        for (var i = 0; i < 64; i++)
+        {
+            encryptor.Encrypt(plaintext, ciphertext, iv, tag, context);
+            encryptor.Decrypt(ciphertext, iv, tag, decrypted, context);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++)
+        {
+            var encryptedLen = encryptor.Encrypt(plaintext, ciphertext, iv, tag, context);
+            var decryptedLen = encryptor.Decrypt(ciphertext, iv, tag, decrypted, context);
+            if (encryptedLen != plaintext.Length || decryptedLen != plaintext.Length)
+            {
+                throw new InvalidOperationException("Unexpected AES-GCM byte count.");
+            }
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+        Assert.Equal(plaintext, decrypted);
+    }
+
+    [Fact]
+    public async Task AesGcm_ConcurrentEncryptDecryptAndDispose_IsThreadSafe()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var encryptor = AesGcmMessageEncryptor.CreateWithRandomKey();
+        var context = new SecurityContext(TimeProvider.System);
+        var plaintext = Encoding.UTF8.GetBytes("concurrent pooled aes-gcm payload");
+        const int workerCount = 8;
+        using var started = new CountdownEvent(workerCount);
+        using var startGate = new ManualResetEventSlim(false);
+
+        var tasks = Enumerable.Range(0, workerCount).Select(_ => Task.Factory.StartNew(async () =>
+        {
+            var ciphertext = new byte[plaintext.Length];
+            var decrypted = new byte[plaintext.Length];
+            var iv = new byte[encryptor.IVSize];
+            var tag = new byte[encryptor.TagSize];
+
+            startGate.Wait(ct);
+            for (var i = 0; i < 200; i++)
+            {
+                if (i == 4)
+                {
+                    started.Signal();
+                }
+
+                try
+                {
+                    encryptor.Encrypt(plaintext, ciphertext, iv, tag, context);
+                    encryptor.Decrypt(ciphertext, iv, tag, decrypted, context);
+                    Assert.Equal(plaintext, decrypted);
+
+                    if ((i & 31) == 0)
+                    {
+                        var encrypted = await encryptor.EncryptAsync(plaintext, context, ct);
+                        var roundTrip = await encryptor.DecryptAsync(encrypted, context, ct);
+                        Assert.Equal(plaintext, roundTrip);
+                    }
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Expected once concurrent Dispose() completes.
+                    return;
+                }
+            }
+        }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()).ToArray();
+
+        // Release all dedicated workers simultaneously and overlap Dispose() while they actively rent/return handles.
+        startGate.Set();
+        Assert.True(started.Wait(TimeSpan.FromSeconds(10), ct));
+        encryptor.Dispose();
+        encryptor.Dispose();
+
+        await Task.WhenAll(tasks);
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => encryptor.EncryptAsync(plaintext, context, ct));
+        Assert.Throws<ObjectDisposedException>(() =>
+            encryptor.Encrypt(plaintext, new byte[plaintext.Length], new byte[encryptor.IVSize], new byte[encryptor.TagSize], context));
+    }
 }

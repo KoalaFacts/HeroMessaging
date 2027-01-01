@@ -1,3 +1,6 @@
+#if !NETSTANDARD2_0
+using System.Collections.Concurrent;
+#endif
 using System.Security.Cryptography;
 using HeroMessaging.Abstractions.Security;
 
@@ -15,7 +18,18 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
 
     private readonly byte[] _key;
     private readonly string? _keyId;
-    private bool _disposed;
+    private int _disposed;
+#if !NETSTANDARD2_0
+#if NET9_0_OR_GREATER
+    private readonly Lock _disposeLock = new();
+#else
+    private readonly object _disposeLock = new();
+#endif
+    private AesGcm? _fastAes;
+    private readonly ConcurrentBag<AesGcm> _aesPool = [];
+    private int _pooledCount;
+    private readonly int _maxPooledInstances = Math.Max(4, Environment.ProcessorCount * 2);
+#endif
     /// <summary>
     /// Gets algorithm.
     /// </summary>
@@ -46,6 +60,9 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
         _key = new byte[key.Length];
         Array.Copy(key, _key, key.Length);
         _keyId = keyId;
+#if !NETSTANDARD2_0
+        _fastAes = CreateAesGcmInstance();
+#endif
     }
 
     /// <summary>
@@ -87,7 +104,19 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
             var ciphertext = new byte[plaintext.Length];
             var tag = new byte[TagSize];
 
+#if NETSTANDARD2_0
             CryptoCompat.EncryptAesGcm(_key, TagSize, nonce, plaintext, ciphertext, tag);
+#else
+            var aes = RentAesGcm();
+            try
+            {
+                aes.Encrypt(nonce, plaintext, ciphertext, tag);
+            }
+            finally
+            {
+                ReturnAesGcm(aes);
+            }
+#endif
 
             var encryptedData = new EncryptedData(
                 ciphertext,
@@ -132,6 +161,7 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
         {
             var plaintext = new byte[encryptedData.Ciphertext.Length];
 
+#if NETSTANDARD2_0
             CryptoCompat.DecryptAesGcm(
                 _key,
                 TagSize,
@@ -139,6 +169,21 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
                 encryptedData.Ciphertext,
                 encryptedData.AuthenticationTag,
                 plaintext);
+#else
+            var aes = RentAesGcm();
+            try
+            {
+                aes.Decrypt(
+                    encryptedData.InitializationVector,
+                    encryptedData.Ciphertext,
+                    encryptedData.AuthenticationTag,
+                    plaintext);
+            }
+            finally
+            {
+                ReturnAesGcm(aes);
+            }
+#endif
 
             return Task.FromResult(plaintext);
         }
@@ -168,7 +213,19 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
             // Generate random nonce
             CryptoCompat.FillRandom(iv[..NonceSize]);
 
+#if NETSTANDARD2_0
             CryptoCompat.EncryptAesGcm(_key, TagSize, iv[..NonceSize], plaintext, ciphertext[..plaintext.Length], tag[..TagSize]);
+#else
+            var aes = RentAesGcm();
+            try
+            {
+                aes.Encrypt(iv[..NonceSize], plaintext, ciphertext[..plaintext.Length], tag[..TagSize]);
+            }
+            finally
+            {
+                ReturnAesGcm(aes);
+            }
+#endif
 
             return plaintext.Length;
         }
@@ -212,7 +269,19 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
 
         try
         {
+#if NETSTANDARD2_0
             CryptoCompat.DecryptAesGcm(_key, TagSize, iv[..NonceSize], ciphertext, tag[..TagSize], plaintext[..ciphertext.Length]);
+#else
+            var aes = RentAesGcm();
+            try
+            {
+                aes.Decrypt(iv[..NonceSize], ciphertext, tag[..TagSize], plaintext[..ciphertext.Length]);
+            }
+            finally
+            {
+                ReturnAesGcm(aes);
+            }
+#endif
 
             return ciphertext.Length;
         }
@@ -240,19 +309,105 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
     }
 
     /// <summary>
-    /// Securely clears the encryption key from memory
+    /// Securely clears the encryption key from memory and releases pooled AES-GCM handles
     /// </summary>
     public void Dispose()
     {
-        if (_disposed) return;
+#if NETSTANDARD2_0
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
         // Securely clear the key from memory
         CryptoCompat.ZeroMemory(_key);
-        _disposed = true;
+#else
+        lock (_disposeLock)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+            // Securely clear the key from memory
+            CryptoCompat.ZeroMemory(_key);
+        }
+
+        DrainAesPool();
+#endif
     }
+
+#if !NETSTANDARD2_0
+    private AesGcm CreateAesGcmInstance()
+    {
+#if NET8_0_OR_GREATER
+        return new AesGcm(_key, TagSizeValue);
+#else
+        return new AesGcm(_key);
+#endif
+    }
+
+    private AesGcm RentAesGcm()
+    {
+        ThrowIfDisposed();
+
+        var fast = Interlocked.Exchange(ref _fastAes, null);
+        if (fast is not null)
+        {
+            return fast;
+        }
+
+        if (_aesPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _pooledCount);
+            return pooled;
+        }
+
+        lock (_disposeLock)
+        {
+            ThrowIfDisposed();
+            return CreateAesGcmInstance();
+        }
+    }
+
+    private void ReturnAesGcm(AesGcm aes)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            aes.Dispose();
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _fastAes, aes, null) is null)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                DrainAesPool();
+            }
+            return;
+        }
+
+        if (Interlocked.Increment(ref _pooledCount) <= _maxPooledInstances)
+        {
+            _aesPool.Add(aes);
+            if (Interlocked.CompareExchange(ref _disposed, 0, 0) != 0)
+            {
+                DrainAesPool();
+            }
+            return;
+        }
+
+        Interlocked.Decrement(ref _pooledCount);
+        aes.Dispose();
+    }
+
+    private void DrainAesPool()
+    {
+        Interlocked.Exchange(ref _fastAes, null)?.Dispose();
+        while (_aesPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _pooledCount);
+            pooled.Dispose();
+        }
+    }
+#endif
 
     private void ThrowIfDisposed()
     {
-        CryptoCompat.ThrowIfDisposed(_disposed, this);
+        CryptoCompat.ThrowIfDisposed(Volatile.Read(ref _disposed) != 0, this);
     }
 }

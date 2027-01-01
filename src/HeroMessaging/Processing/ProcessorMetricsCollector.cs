@@ -9,18 +9,9 @@ namespace HeroMessaging.Processing;
 internal sealed class ProcessorMetricsCollector
 {
     private readonly TimeProvider _timeProvider;
-    private readonly int _metricsHistorySize;
     private readonly long[] _durations;
-    private int _durationIndex;
-    private int _durationCount;
     private long _processedCount;
     private long _failedCount;
-
-#if NET9_0_OR_GREATER
-    private readonly Lock _lock = new();
-#else
-    private readonly object _lock = new();
-#endif
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ProcessorMetricsCollector"/> class.
@@ -35,7 +26,6 @@ internal sealed class ProcessorMetricsCollector
             throw new ArgumentOutOfRangeException(nameof(metricsHistorySize));
         }
 
-        _metricsHistorySize = metricsHistorySize;
         _durations = metricsHistorySize > 0 ? new long[metricsHistorySize] : [];
     }
 
@@ -45,18 +35,11 @@ internal sealed class ProcessorMetricsCollector
     /// <param name="elapsedMilliseconds">The duration of the operation in milliseconds.</param>
     public void RecordSuccess(long elapsedMilliseconds)
     {
-        lock (_lock)
+        var count = Interlocked.Increment(ref _processedCount);
+        if (_durations.Length > 0)
         {
-            _processedCount++;
-            if (_metricsHistorySize > 0)
-            {
-                _durations[_durationIndex] = elapsedMilliseconds;
-                _durationIndex = (_durationIndex + 1) % _metricsHistorySize;
-                if (_durationCount < _metricsHistorySize)
-                {
-                    _durationCount++;
-                }
-            }
+            var slot = (int)((ulong)(count - 1) % (ulong)_durations.Length);
+            Volatile.Write(ref _durations[slot], elapsedMilliseconds);
         }
     }
 
@@ -65,10 +48,7 @@ internal sealed class ProcessorMetricsCollector
     /// </summary>
     public void RecordFailure()
     {
-        lock (_lock)
-        {
-            _failedCount++;
-        }
+        Interlocked.Increment(ref _failedCount);
     }
 
     /// <summary>
@@ -115,20 +95,20 @@ internal sealed class ProcessorMetricsCollector
         }
     }
 
-    private double CalculateAverageDuration()
+    private double CalculateAverageDuration(int sampleCount)
     {
-        if (_durationCount == 0)
+        if (sampleCount == 0)
         {
             return 0;
         }
 
         long sum = 0;
-        for (var i = 0; i < _durationCount; i++)
+        for (var i = 0; i < sampleCount; i++)
         {
-            sum += _durations[i];
+            sum += Volatile.Read(ref _durations[i]);
         }
 
-        return (double)sum / _durationCount;
+        return (double)sum / sampleCount;
     }
 
     /// <summary>
@@ -137,17 +117,17 @@ internal sealed class ProcessorMetricsCollector
     /// <returns>A snapshot of the current metrics.</returns>
     public IProcessorMetrics GetMetrics()
     {
-        lock (_lock)
+        var processed = Interlocked.Read(ref _processedCount);
+        var failed = Interlocked.Read(ref _failedCount);
+        var sampleCount = (int)Math.Min(processed, _durations.Length);
+        return new ProcessorMetrics
         {
-            return new ProcessorMetrics
-            {
-                ProcessedCount = _processedCount,
-                FailedCount = _failedCount,
-                AverageDuration = _durationCount > 0
-                    ? TimeSpan.FromMilliseconds(CalculateAverageDuration())
-                    : TimeSpan.Zero
-            };
-        }
+            ProcessedCount = processed,
+            FailedCount = failed,
+            AverageDuration = sampleCount > 0
+                ? TimeSpan.FromMilliseconds(CalculateAverageDuration(sampleCount))
+                : TimeSpan.Zero
+        };
     }
 
     /// <summary>
@@ -156,18 +136,18 @@ internal sealed class ProcessorMetricsCollector
     /// <returns>A snapshot of the current metrics for query processors.</returns>
     public IQueryProcessorMetrics GetQueryMetrics()
     {
-        lock (_lock)
+        var processed = Interlocked.Read(ref _processedCount);
+        var failed = Interlocked.Read(ref _failedCount);
+        var sampleCount = (int)Math.Min(processed, _durations.Length);
+        return new QueryProcessorMetrics
         {
-            return new QueryProcessorMetrics
-            {
-                ProcessedCount = _processedCount,
-                FailedCount = _failedCount,
-                AverageDuration = _durationCount > 0
-                    ? TimeSpan.FromMilliseconds(CalculateAverageDuration())
-                    : TimeSpan.Zero,
-                CacheHitRate = 0 // TODO: Add cache tracking if needed
-            };
-        }
+            ProcessedCount = processed,
+            FailedCount = failed,
+            AverageDuration = sampleCount > 0
+                ? TimeSpan.FromMilliseconds(CalculateAverageDuration(sampleCount))
+                : TimeSpan.Zero,
+            CacheHitRate = 0 // TODO: Add cache tracking if needed
+        };
     }
 }
 

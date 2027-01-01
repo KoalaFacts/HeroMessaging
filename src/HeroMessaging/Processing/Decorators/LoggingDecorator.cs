@@ -22,50 +22,110 @@ public class LoggingDecorator(
     /// Executes process async.
     /// </summary>
 
-    public override async ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
+    public override ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
     {
-        var startTime = _timeProvider.GetTimestamp();
-        var messageType = message.GetType().Name;
+        var debugEnabled = _logger.IsEnabled(LogLevel.Debug);
+        var tracePayload = _logPayload && _logger.IsEnabled(LogLevel.Trace);
+        var successEnabled = _logger.IsEnabled(_successLogLevel);
+        var warningEnabled = _logger.IsEnabled(LogLevel.Warning);
+        var errorEnabled = _logger.IsEnabled(LogLevel.Error);
 
-        if (_logger.IsEnabled(LogLevel.Debug))
+        if (!debugEnabled && !tracePayload && !successEnabled && !warningEnabled && !errorEnabled)
+        {
+            return _inner.ProcessAsync(message, context, cancellationToken);
+        }
+
+        var startTime = _timeProvider.GetTimestamp();
+        string? messageType = null;
+
+        if (debugEnabled)
+        {
+            messageType = message.GetType().Name;
             _logger.LogDebug("Processing {MessageType} with ID {MessageId} in component {Component}",
                 messageType, message.MessageId, context.Component);
+        }
 
-        if (_logPayload && _logger.IsEnabled(LogLevel.Trace))
+        if (tracePayload)
         {
             _logger.LogTrace("Message payload: {@Message}", message);
         }
 
+        ValueTask<ProcessingResult> pending;
         try
         {
-            var result = await _inner.ProcessAsync(message, context, cancellationToken).ConfigureAwait(false);
-            var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
-
-            if (result.Success)
+            pending = _inner.ProcessAsync(message, context, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            if (errorEnabled)
             {
-                if (_logger.IsEnabled(_successLogLevel))
-                    _logger.Log(_successLogLevel,
-                        "Successfully processed {MessageType} with ID {MessageId} in {ElapsedMs}ms",
-                        messageType, message.MessageId, elapsedMs);
+                var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+                _logger.LogError(ex,
+                    "Exception processing {MessageType} with ID {MessageId} after {ElapsedMs}ms",
+                    messageType ?? message.GetType().Name, message.MessageId, elapsedMs);
             }
-            else
+            throw;
+        }
+
+        if (pending.IsCompletedSuccessfully)
+        {
+            var result = pending.Result;
+            if (result.Success && !successEnabled)
             {
-                _logger.LogWarning(result.Exception,
-                    "Failed to process {MessageType} with ID {MessageId} in {ElapsedMs}ms: {Reason}",
-                    messageType, message.MessageId, elapsedMs, result.Message);
+                return new ValueTask<ProcessingResult>(result);
             }
 
-            // Note: Context is immutable, timing info can be passed via result if needed
+            LogOutcome(result, message, messageType, startTime);
+            return new ValueTask<ProcessingResult>(result);
+        }
 
+        return CompleteAsync(pending, message, messageType, startTime, errorEnabled);
+    }
+
+    private async ValueTask<ProcessingResult> CompleteAsync(
+        ValueTask<ProcessingResult> pending,
+        IMessage message,
+        string? messageType,
+        long startTime,
+        bool errorEnabled)
+    {
+        try
+        {
+            var result = await pending.ConfigureAwait(false);
+            LogOutcome(result, message, messageType, startTime);
             return result;
         }
         catch (Exception ex)
         {
-            var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
-            _logger.LogError(ex,
-                "Exception processing {MessageType} with ID {MessageId} after {ElapsedMs}ms",
-                messageType, message.MessageId, elapsedMs);
+            if (errorEnabled)
+            {
+                var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+                _logger.LogError(ex,
+                    "Exception processing {MessageType} with ID {MessageId} after {ElapsedMs}ms",
+                    messageType ?? message.GetType().Name, message.MessageId, elapsedMs);
+            }
             throw;
+        }
+    }
+
+    private void LogOutcome(ProcessingResult result, IMessage message, string? messageType, long startTime)
+    {
+        if (result.Success)
+        {
+            if (_logger.IsEnabled(_successLogLevel))
+            {
+                var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+                _logger.Log(_successLogLevel,
+                    "Successfully processed {MessageType} with ID {MessageId} in {ElapsedMs}ms",
+                    messageType ?? message.GetType().Name, message.MessageId, elapsedMs);
+            }
+        }
+        else if (_logger.IsEnabled(LogLevel.Warning))
+        {
+            var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+            _logger.LogWarning(result.Exception,
+                "Failed to process {MessageType} with ID {MessageId} in {ElapsedMs}ms: {Reason}",
+                messageType ?? message.GetType().Name, message.MessageId, elapsedMs, result.Message);
         }
     }
 }

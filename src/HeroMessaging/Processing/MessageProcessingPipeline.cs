@@ -24,7 +24,35 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     private readonly List<Func<IMessageProcessor, IMessageProcessor>> _decorators = [];
     private HandlerScopedIdempotencyPolicy? _scopedIdempotencyPolicy;
     private CommitDeferredIdempotencyStore? _deferredIdempotencyStore;
+    private TimeProvider? _timeProvider;
+    private ILogger<LoggingDecorator>? _loggingLogger;
+    private ILogger<CorrelationContextDecorator>? _correlationLogger;
+    private ILogger<RetryDecorator>? _retryLogger;
 
+    private TimeProvider GetTimeProvider()
+    {
+        var cached = Volatile.Read(ref _timeProvider);
+        if (cached is not null)
+        {
+            return cached;
+        }
+
+        var resolved = _serviceProvider.GetRequiredService<TimeProvider>();
+        return Interlocked.CompareExchange(ref _timeProvider, resolved, null) ?? resolved;
+    }
+
+    private static ILogger<T> GetOrResolveLogger<T>(ref ILogger<T>? slot, IServiceProvider serviceProvider)
+    {
+        var cached = Volatile.Read(ref slot);
+        if (cached is not null)
+        {
+            return cached;
+        }
+
+        var resolved = serviceProvider.GetService<ILogger<T>>()
+            ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<T>.Instance;
+        return Interlocked.CompareExchange(ref slot, resolved, null) ?? resolved;
+    }
 
     /// <summary>
     /// Add logging to the pipeline
@@ -33,10 +61,8 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     {
         _decorators.Add(processor =>
         {
-            var logger = _serviceProvider.GetService<ILogger<LoggingDecorator>>()
-                ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<LoggingDecorator>.Instance;
-            var timeProvider = _serviceProvider.GetRequiredService<TimeProvider>();
-            return new LoggingDecorator(processor, logger, timeProvider, successLevel, logPayload);
+            var logger = GetOrResolveLogger(ref _loggingLogger, _serviceProvider);
+            return new LoggingDecorator(processor, logger, GetTimeProvider(), successLevel, logPayload);
         });
         return this;
     }
@@ -124,10 +150,8 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     {
         _decorators.Add(processor =>
         {
-            var logger = _serviceProvider.GetService<ILogger<RetryDecorator>>()
-                ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<RetryDecorator>.Instance;
-            var timeProvider = _serviceProvider.GetRequiredService<TimeProvider>();
-            return new RetryDecorator(processor, logger, timeProvider, retryPolicy);
+            var logger = GetOrResolveLogger(ref _retryLogger, _serviceProvider);
+            return new RetryDecorator(processor, logger, GetTimeProvider(), retryPolicy);
         });
         return this;
     }
@@ -195,8 +219,7 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     {
         _decorators.Add(processor =>
         {
-            var logger = _serviceProvider.GetService<ILogger<CorrelationContextDecorator>>()
-                ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<CorrelationContextDecorator>.Instance;
+            var logger = GetOrResolveLogger(ref _correlationLogger, _serviceProvider);
             return new CorrelationContextDecorator(processor, logger);
         });
         return this;
@@ -285,11 +308,30 @@ public class CoreMessageProcessor(Func<IMessage, ProcessingContext, Cancellation
     /// </summary>
 
 
-    public async ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
+    public ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
     {
         try
         {
-            await _processFunc(message, context, cancellationToken);
+            var pending = _processFunc(message, context, cancellationToken);
+            if (pending.IsCompletedSuccessfully)
+            {
+                pending.GetAwaiter().GetResult();
+                return new ValueTask<ProcessingResult>(ProcessingResult.Successful());
+            }
+
+            return CompleteAsync(pending);
+        }
+        catch (Exception ex)
+        {
+            return new ValueTask<ProcessingResult>(ProcessingResult.Failed(ex));
+        }
+    }
+
+    private static async ValueTask<ProcessingResult> CompleteAsync(ValueTask pending)
+    {
+        try
+        {
+            await pending.ConfigureAwait(false);
             return ProcessingResult.Successful();
         }
         catch (Exception ex)
