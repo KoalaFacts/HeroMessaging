@@ -6,26 +6,26 @@ namespace HeroMessaging.Choreography;
 /// </summary>
 public static class CorrelationContext
 {
-    private static readonly AsyncLocal<CorrelationState?> CurrentState = new();
+    private static readonly AsyncLocal<CorrelationEntry?> CurrentEntry = new();
 
     /// <summary>
     /// Gets the current correlation state
     /// </summary>
     public static CorrelationState? Current
     {
-        get => CurrentState.Value;
-        private set => CurrentState.Value = value;
+        get => CurrentEntry.Value?.GetState();
+        private set => CurrentEntry.Value = value is null ? null : new CorrelationEntry(value);
     }
 
     /// <summary>
     /// Gets the current CorrelationId if available
     /// </summary>
-    public static string? CurrentCorrelationId => Current?.CorrelationId;
+    public static string? CurrentCorrelationId => CurrentEntry.Value?.GetCorrelationId();
 
     /// <summary>
     /// Gets the current MessageId (which becomes the CausationId for new messages)
     /// </summary>
-    public static string? CurrentMessageId => Current?.MessageId;
+    public static string? CurrentMessageId => CurrentEntry.Value?.GetMessageIdString();
 
     /// <summary>
     /// Sets the correlation context from an incoming message
@@ -35,26 +35,33 @@ public static class CorrelationContext
     /// <returns>Disposable scope for automatic cleanup</returns>
     public static IDisposable BeginScope(string? correlationId, string messageId)
     {
-        var previousState = Current;
-        Current = new CorrelationState(correlationId, messageId);
-        return new CorrelationScope(previousState);
+        var previousEntry = CurrentEntry.Value;
+        CurrentEntry.Value = new CorrelationEntry(new CorrelationState(correlationId, messageId));
+        return new CorrelationScope(previousEntry);
     }
 
     internal static Scope BeginStructScope(string? correlationId, string messageId)
     {
-        var previousState = Current;
-        Current = new CorrelationState(correlationId, messageId);
-        return new Scope(previousState);
+        var previousEntry = CurrentEntry.Value;
+        CurrentEntry.Value = new CorrelationEntry(new CorrelationState(correlationId, messageId));
+        return new Scope(previousEntry);
+    }
+
+    internal static Scope BeginMessageScope(Abstractions.Messages.IMessage message)
+    {
+        var previousEntry = CurrentEntry.Value;
+        CurrentEntry.Value = new CorrelationEntry(message.MessageId, message.CorrelationId);
+        return new Scope(previousEntry);
     }
 
     internal struct Scope : IDisposable
     {
-        private readonly CorrelationState? _previousState;
+        private readonly CorrelationEntry? _previousEntry;
         private bool _disposed;
 
-        internal Scope(CorrelationState? previousState)
+        internal Scope(CorrelationEntry? previousEntry)
         {
-            _previousState = previousState;
+            _previousEntry = previousEntry;
             _disposed = false;
         }
 
@@ -62,7 +69,7 @@ public static class CorrelationContext
         {
             if (!_disposed)
             {
-                Current = _previousState;
+                CurrentEntry.Value = _previousEntry;
                 _disposed = true;
             }
         }
@@ -73,13 +80,9 @@ public static class CorrelationContext
     /// </summary>
     public static IDisposable BeginScope(Abstractions.Messages.IMessage message)
     {
-        var correlationId = string.IsNullOrEmpty(message.CorrelationId)
-            ? message.MessageId.ToString()
-            : message.CorrelationId;
-        return BeginScope(
-            correlationId,
-            message.MessageId.ToString()
-        );
+        var previousEntry = CurrentEntry.Value;
+        CurrentEntry.Value = new CorrelationEntry(message.MessageId, message.CorrelationId);
+        return new CorrelationScope(previousEntry);
     }
 
     /// <summary>
@@ -87,7 +90,69 @@ public static class CorrelationContext
     /// </summary>
     internal static void Clear()
     {
-        Current = null;
+        CurrentEntry.Value = null;
+    }
+
+    internal sealed class CorrelationEntry
+    {
+        private CorrelationState? _state;
+        private readonly Guid _messageId;
+        private readonly string? _rawCorrelationId;
+        private string? _messageIdString;
+
+        internal CorrelationEntry(CorrelationState state)
+        {
+            _state = state;
+        }
+
+        internal CorrelationEntry(Guid messageId, string? rawCorrelationId)
+        {
+            _messageId = messageId;
+            _rawCorrelationId = rawCorrelationId;
+        }
+
+        internal string GetMessageIdString()
+        {
+            var state = Volatile.Read(ref _state);
+            if (state is not null)
+            {
+                return state.MessageId;
+            }
+
+            var cached = Volatile.Read(ref _messageIdString);
+            if (cached is not null)
+            {
+                return cached;
+            }
+
+            var created = _messageId.ToString();
+            return Interlocked.CompareExchange(ref _messageIdString, created, null) ?? created;
+        }
+
+        internal string? GetCorrelationId()
+        {
+            var state = Volatile.Read(ref _state);
+            if (state is not null)
+            {
+                return state.CorrelationId;
+            }
+
+            return string.IsNullOrEmpty(_rawCorrelationId) ? GetMessageIdString() : _rawCorrelationId;
+        }
+
+        internal CorrelationState GetState()
+        {
+            var state = Volatile.Read(ref _state);
+            if (state is not null)
+            {
+                return state;
+            }
+
+            var messageId = GetMessageIdString();
+            var correlationId = string.IsNullOrEmpty(_rawCorrelationId) ? messageId : _rawCorrelationId;
+            var created = new CorrelationState(correlationId, messageId);
+            return Interlocked.CompareExchange(ref _state, created, null) ?? created;
+        }
     }
 
     /// <summary>
@@ -95,19 +160,19 @@ public static class CorrelationContext
     /// </summary>
     private class CorrelationScope : IDisposable
     {
-        private readonly CorrelationState? _previousState;
+        private readonly CorrelationEntry? _previousEntry;
         private bool _disposed;
 
-        public CorrelationScope(CorrelationState? previousState)
+        public CorrelationScope(CorrelationEntry? previousEntry)
         {
-            _previousState = previousState;
+            _previousEntry = previousEntry;
         }
 
         public void Dispose()
         {
             if (!_disposed)
             {
-                Current = _previousState;
+                CurrentEntry.Value = _previousEntry;
                 _disposed = true;
             }
         }

@@ -20,6 +20,16 @@ public interface IMessageProcessor
 /// </summary>
 public readonly record struct ProcessingContext
 {
+    private const string CorrelationIdKey = "CorrelationId";
+    private const string CausationIdKey = "CausationId";
+    private const string MessageIdKey = "MessageId";
+
+    private readonly ImmutableDictionary<string, object>? _metadata;
+    private readonly bool _hasCorrelation;
+    private readonly Guid _correlationMessageId;
+    private readonly string? _correlationId;
+    private readonly string? _causationId;
+
     /// <summary>
     /// Initializes a new default processing context.
     /// </summary>
@@ -30,7 +40,11 @@ public readonly record struct ProcessingContext
         HandlerType = null;
         RetryCount = 0;
         FirstFailureTime = null;
-        Metadata = ImmutableDictionary<string, object>.Empty;
+        _metadata = ImmutableDictionary<string, object>.Empty;
+        _hasCorrelation = false;
+        _correlationMessageId = default;
+        _correlationId = null;
+        _causationId = null;
     }
 
     /// <summary>
@@ -45,7 +59,35 @@ public readonly record struct ProcessingContext
         HandlerType = null;
         RetryCount = 0;
         FirstFailureTime = null;
-        Metadata = metadata ?? ImmutableDictionary<string, object>.Empty;
+        _metadata = metadata ?? ImmutableDictionary<string, object>.Empty;
+        _hasCorrelation = false;
+        _correlationMessageId = default;
+        _correlationId = null;
+        _causationId = null;
+    }
+
+    private ProcessingContext(
+        string component,
+        object? handler,
+        Type? handlerType,
+        int retryCount,
+        DateTimeOffset? firstFailureTime,
+        ImmutableDictionary<string, object>? metadata,
+        bool hasCorrelation,
+        Guid correlationMessageId,
+        string? correlationId,
+        string? causationId)
+    {
+        Component = component;
+        Handler = handler;
+        HandlerType = handlerType;
+        RetryCount = retryCount;
+        FirstFailureTime = firstFailureTime;
+        _metadata = metadata;
+        _hasCorrelation = hasCorrelation;
+        _correlationMessageId = correlationMessageId;
+        _correlationId = correlationId;
+        _causationId = causationId;
     }
 
     /// <summary>
@@ -73,15 +115,44 @@ public readonly record struct ProcessingContext
     /// </summary>
     public DateTimeOffset? FirstFailureTime { get; init; }
 
-    private readonly ImmutableDictionary<string, object>? _metadata;
-
     /// <summary>
     /// Gets the immutable metadata dictionary, including for a default-initialized context.
     /// </summary>
     public ImmutableDictionary<string, object> Metadata
     {
-        get => _metadata ?? ImmutableDictionary<string, object>.Empty;
-        init => _metadata = value;
+        get => _hasCorrelation ? MaterializeMetadata() : (_metadata ?? ImmutableDictionary<string, object>.Empty);
+        init
+        {
+            _metadata = value;
+            _hasCorrelation = false;
+            _correlationMessageId = default;
+            _correlationId = null;
+            _causationId = null;
+        }
+    }
+
+    /// <summary>
+    /// Creates a new context with correlation metadata attached lazily without allocating an immutable dictionary
+    /// until <see cref="Metadata"/> is accessed.
+    /// </summary>
+    /// <param name="messageId">The message identifier.</param>
+    /// <param name="correlationId">The correlation identifier, if any.</param>
+    /// <param name="causationId">The causation identifier, if any.</param>
+    /// <returns>A new context carrying the correlation overlay.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ProcessingContext WithCorrelation(Guid messageId, string? correlationId, string? causationId)
+    {
+        return new ProcessingContext(
+            Component,
+            Handler,
+            HandlerType,
+            RetryCount,
+            FirstFailureTime,
+            _metadata,
+            hasCorrelation: true,
+            messageId,
+            correlationId,
+            causationId);
     }
 
     /// <summary>
@@ -92,7 +163,7 @@ public readonly record struct ProcessingContext
     /// <returns>A new context with the metadata added</returns>
     public ProcessingContext WithMetadata(string key, object value)
     {
-        return this with { Metadata = (_metadata ?? ImmutableDictionary<string, object>.Empty).SetItem(key, value) };
+        return this with { Metadata = Metadata.SetItem(key, value) };
     }
 
     /// <summary>
@@ -119,7 +190,19 @@ public readonly record struct ProcessingContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T? GetMetadata<T>(string key) where T : struct
     {
-        return Metadata.TryGetValue(key, out var value) && value is T typedValue
+        if (key is null)
+            throw new ArgumentNullException(nameof(key));
+
+        if (_hasCorrelation)
+        {
+            var comparer = _metadata?.KeyComparer ?? StringComparer.Ordinal;
+            if (IsCorrelationKey(key, comparer))
+            {
+                return default;
+            }
+        }
+
+        return _metadata is not null && _metadata.TryGetValue(key, out var value) && value is T typedValue
             ? typedValue
             : default(T?);
     }
@@ -133,8 +216,39 @@ public readonly record struct ProcessingContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T? GetMetadataReference<T>(string key) where T : class
     {
-        return Metadata.TryGetValue(key, out var value) ? value as T : null;
+        if (key is null)
+            throw new ArgumentNullException(nameof(key));
+
+        if (_hasCorrelation)
+        {
+            var comparer = _metadata?.KeyComparer ?? StringComparer.Ordinal;
+            if (comparer.Equals(key, CorrelationIdKey))
+                return (_correlationId ?? _correlationMessageId.ToString()) as T;
+            if (comparer.Equals(key, CausationIdKey))
+                return (_causationId ?? string.Empty) as T;
+            if (comparer.Equals(key, MessageIdKey))
+                return _correlationMessageId.ToString() as T;
+        }
+
+        return _metadata is not null && _metadata.TryGetValue(key, out var value) ? value as T : null;
     }
+
+    private ImmutableDictionary<string, object> MaterializeMetadata()
+    {
+        var baseMetadata = _metadata ?? ImmutableDictionary<string, object>.Empty;
+        var messageId = _correlationMessageId.ToString();
+        var builder = baseMetadata.ToBuilder();
+        builder[CorrelationIdKey] = _correlationId ?? messageId;
+        builder[CausationIdKey] = _causationId ?? string.Empty;
+        builder[MessageIdKey] = messageId;
+        return builder.ToImmutable();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsCorrelationKey(string key, IEqualityComparer<string> comparer)
+        => comparer.Equals(key, CorrelationIdKey)
+            || comparer.Equals(key, CausationIdKey)
+            || comparer.Equals(key, MessageIdKey);
 }
 
 /// <summary>

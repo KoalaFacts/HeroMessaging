@@ -1,52 +1,73 @@
-using HeroMessaging.Utilities;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
-using System.Threading.Tasks.Dataflow;
+using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
+using System.Threading.Channels;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.ErrorHandling;
 using HeroMessaging.Abstractions.Events;
+using HeroMessaging.Abstractions.Handlers;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Metrics;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Validation;
 using HeroMessaging.Idempotency;
 using HeroMessaging.Processing.Decorators;
+using HeroMessaging.Utilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace HeroMessaging.Processing;
 
 /// <summary>
-/// Event bus implementation using the pipeline architecture.
-/// Caches handler dispatch while preserving per-event decorator lifetimes.
+/// Event bus implementation using a bounded <see cref="Channel{T}"/>-backed worker engine and pipeline architecture.
+/// Caches handler dispatch and pipelines while preserving per-event decorator lifetimes.
 /// </summary>
 public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisposable
 {
+    private const int ClosedBit = unchecked((int)0x80000000);
+    private static readonly object AbortedSentinel = new();
+
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<EventBus> _logger;
-    private readonly ActionBlock<EventEnvelope> _processingBlock;
     private readonly MessageProcessingPipelineBuilder _pipelineBuilder;
     private readonly int _maxPooledEnvelopes;
-
-    private readonly ConcurrentDictionary<Type, IMessageProcessor> _coreProcessors = new();
-    private readonly ConcurrentDictionary<Type, IMessageProcessor> _cachedPipelines = new();
+    private readonly int _maxDegreeOfParallelism;
     private readonly bool _canCachePipelines;
-    private readonly ConcurrentDictionary<(Type EventType, Type HandlerType), ImmutableDictionary<string, object>> _contextMetadata = new();
+#if NETCOREAPP3_0_OR_GREATER
+    private readonly bool _useGeneratedDispatch;
+#endif
 
-    // Lightweight object pool for EventEnvelope using ConcurrentBag (zero dependencies)
-    private readonly ConcurrentBag<EventEnvelope> _envelopePool = [];
+    private readonly Channel<EventEnvelope> _channel;
+    private readonly int _boundedCapacity;
+    private readonly ConcurrentQueue<TaskCompletionSource<bool>> _waiters = new();
+    private readonly TaskCompletionSource<bool> _workersDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Exception? _faultException;
+
+    private int _inFlight;
+    private int _waitingProducers;
+    private int _writerState;
+    private int _startedWorkers;
+    private int _runningWorkers;
+    private int _idleWorkers;
+
+    private readonly ConcurrentDictionary<Type, EventTypeDispatch?> _eventDispatches = new();
+    private readonly Func<Type, EventTypeDispatch?> _createEventDispatch;
+
+    // 1-slot fast cache + FIFO queue pool for EventEnvelope (100% hit rate when pool is non-empty)
+    private EventEnvelope? _fastEnvelope;
+    private readonly ConcurrentQueue<EventEnvelope> _envelopeQueue = new();
     private int _pooledEnvelopeCount;
-    private const int DefaultTaskArraySize = 8; // Most events have <8 handlers
 
     // Lock-free metrics using Interlocked
     private long _publishedCount;
     private long _failedCount;
     private int _registeredHandlers;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="EventBus"/> class.
     /// </summary>
-
     public EventBus(IServiceProvider serviceProvider, ILogger<EventBus>? logger = null)
         : this(serviceProvider, logger, null)
     {
@@ -56,12 +77,25 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     /// Initializes a new instance with configurable in-process capacity limits.
     /// </summary>
     public EventBus(IServiceProvider serviceProvider, ILogger<EventBus>? logger = null, EventBusOptions? options = null)
+#if NETCOREAPP3_0_OR_GREATER
+        : this(serviceProvider, !RuntimeFeature.IsDynamicCodeSupported, logger, options)
+    {
+    }
+
+    internal EventBus(IServiceProvider serviceProvider, bool useGeneratedDispatch, ILogger<EventBus>? logger = null, EventBusOptions? options = null)
+#endif
     {
         var settings = EventBusSettings.Resolve(options ?? new EventBusOptions(), Environment.ProcessorCount);
         _serviceProvider = serviceProvider;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<EventBus>.Instance;
         _pipelineBuilder = new MessageProcessingPipelineBuilder(serviceProvider);
         _maxPooledEnvelopes = settings.MaxPooledEnvelopes;
+        _maxDegreeOfParallelism = settings.MaxDegreeOfParallelism;
+        _boundedCapacity = settings.BoundedCapacity;
+        _createEventDispatch = CreateEventDispatch;
+#if NETCOREAPP3_0_OR_GREATER
+        _useGeneratedDispatch = useGeneratedDispatch;
+#endif
 
         var isService = serviceProvider.GetService<IServiceProviderIsService>();
         _canCachePipelines = isService is not null
@@ -75,22 +109,18 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         // Configure default pipeline
         ConfigurePipeline();
 
-        _processingBlock = new ActionBlock<EventEnvelope>(
-            DispatchEventWithPipeline,
-            new ExecutionDataflowBlockOptions
-            {
-                MaxDegreeOfParallelism = settings.MaxDegreeOfParallelism,
-                BoundedCapacity = settings.BoundedCapacity
-            });
+        _channel = Channel.CreateUnbounded<EventEnvelope>(new UnboundedChannelOptions
+        {
+            SingleReader = settings.MaxDegreeOfParallelism == 1,
+            SingleWriter = false,
+            AllowSynchronousContinuations = false
+        });
     }
+
     /// <summary>
     /// Gets or sets is running.
     /// </summary>
-
     public bool IsRunning { get; private set; } = true;
-    /// <summary>
-    /// Executes configure pipeline.
-    /// </summary>
 
     private void ConfigurePipeline()
     {
@@ -108,10 +138,10 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             _pipelineBuilder.UseEventHandlerTransaction(eventTransactionOptions.IsolationLevel);
         }
     }
+
     /// <summary>
     /// Executes publish async.
     /// </summary>
-
     public Task PublishAsync(IEvent @event, CancellationToken cancellationToken = default)
     {
         // Return early if already cancelled - graceful handling
@@ -122,11 +152,101 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
 
         var eventType = @event.GetType();
-        // Use cached handler type - avoids MakeGenericType allocation after first call
-        var handlerType = HandlerTypeCache.GetEventHandlerType(eventType);
+        var dispatch = GetEventDispatch(eventType);
+        if (dispatch is null)
+        {
+            _logger.LogDebug("No handlers found for event type {EventType}", eventType.Name);
+            return Task.CompletedTask;
+        }
 
-        // Enumerate handlers directly without ToList() allocation
-        var enumerator = _serviceProvider.GetServices(handlerType).GetEnumerator();
+        var handlers = dispatch.ResolveHandlers(_serviceProvider);
+        if (handlers is object[] handlerArray)
+        {
+            return PublishArray(dispatch, @event, handlerArray, cancellationToken);
+        }
+
+        return PublishEnumerable(dispatch, @event, handlers, cancellationToken);
+    }
+
+    private Task PublishArray(EventTypeDispatch dispatch, IEvent @event, object?[] handlers, CancellationToken cancellationToken)
+    {
+        var handlerCount = 0;
+        for (var i = 0; i < handlers.Length; i++)
+        {
+            var handler = handlers[i];
+            if (handler is null) continue;
+
+            var envelope = RentEnvelope();
+            envelope.Initialize(@event, handler, dispatch, cancellationToken);
+
+            if (!TryAdmitSync(envelope))
+            {
+                if (IsClosed())
+                {
+                    ReturnEnvelope(envelope);
+                    return Task.CompletedTask;
+                }
+
+                return PublishBackpressureArrayAsync(dispatch, @event, envelope, handlers, i + 1, handlerCount, cancellationToken);
+            }
+
+            handlerCount++;
+        }
+
+        if (handlerCount == 0)
+        {
+            _logger.LogDebug("No handlers found for event type {EventType}", dispatch.EventType.Name);
+            return Task.CompletedTask;
+        }
+
+        Interlocked.Increment(ref _publishedCount);
+        Interlocked.Exchange(ref _registeredHandlers, handlerCount);
+        return Task.CompletedTask;
+    }
+
+    private async Task PublishBackpressureArrayAsync(
+        EventTypeDispatch dispatch,
+        IEvent @event,
+        EventEnvelope pendingEnvelope,
+        object?[] handlers,
+        int nextIndex,
+        int postedCount,
+        CancellationToken cancellationToken)
+    {
+        var handlerCount = postedCount;
+        if (!await TryAdmitWithReturnAsync(pendingEnvelope, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        handlerCount++;
+
+        for (var i = nextIndex; i < handlers.Length; i++)
+        {
+            var handler = handlers[i];
+            if (handler is null) continue;
+
+            var envelope = RentEnvelope();
+            envelope.Initialize(@event, handler, dispatch, cancellationToken);
+
+            if (!TryAdmitSync(envelope))
+            {
+                if (!await TryAdmitWithReturnAsync(envelope, cancellationToken).ConfigureAwait(false))
+                {
+                    return;
+                }
+            }
+
+            handlerCount++;
+        }
+
+        Interlocked.Increment(ref _publishedCount);
+        Interlocked.Exchange(ref _registeredHandlers, handlerCount);
+    }
+
+    private Task PublishEnumerable(EventTypeDispatch dispatch, IEvent @event, IEnumerable<object?> handlers, CancellationToken cancellationToken)
+    {
+        var enumerator = handlers.GetEnumerator();
         var handlerCount = 0;
         var handedOff = false;
         try
@@ -136,14 +256,19 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                 var handler = enumerator.Current;
                 if (handler is null) continue;
 
-                // Get envelope from pool instead of allocating (if available)
                 var envelope = RentEnvelope();
-                envelope.Initialize(@event, handler, handlerType, cancellationToken);
+                envelope.Initialize(@event, handler, dispatch, cancellationToken);
 
-                if (!_processingBlock.Post(envelope))
+                if (!TryAdmitSync(envelope))
                 {
+                    if (IsClosed())
+                    {
+                        ReturnEnvelope(envelope);
+                        return Task.CompletedTask;
+                    }
+
                     handedOff = true;
-                    return PublishBackpressureAsync(@event, handlerType, envelope, enumerator, handlerCount, cancellationToken);
+                    return PublishBackpressureEnumeratorAsync(dispatch, @event, envelope, enumerator, handlerCount, cancellationToken);
                 }
 
                 handlerCount++;
@@ -151,11 +276,10 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
             if (handlerCount == 0)
             {
-                _logger.LogDebug("No handlers found for event type {EventType}", eventType.Name);
+                _logger.LogDebug("No handlers found for event type {EventType}", dispatch.EventType.Name);
                 return Task.CompletedTask;
             }
 
-            // Lock-free metrics update using Interlocked
             Interlocked.Increment(ref _publishedCount);
             Interlocked.Exchange(ref _registeredHandlers, handlerCount);
             return Task.CompletedTask;
@@ -169,21 +293,22 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
     }
 
-    private async Task PublishBackpressureAsync(
+    private async Task PublishBackpressureEnumeratorAsync(
+        EventTypeDispatch dispatch,
         IEvent @event,
-        Type handlerType,
         EventEnvelope pendingEnvelope,
         IEnumerator<object?> enumerator,
         int postedCount,
         CancellationToken cancellationToken)
     {
-        var taskCount = 0;
         var handlerCount = postedCount;
-        Task<bool>[]? taskArray = null;
         try
         {
-            taskArray = ArrayPool<Task<bool>>.Shared.Rent(DefaultTaskArraySize);
-            taskArray[taskCount++] = _processingBlock.SendAsync(pendingEnvelope, cancellationToken);
+            if (!await TryAdmitWithReturnAsync(pendingEnvelope, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+
             handlerCount++;
 
             while (enumerator.MoveNext())
@@ -191,36 +316,46 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                 var handler = enumerator.Current;
                 if (handler is null) continue;
 
-                if (taskCount >= taskArray.Length)
+                var envelope = RentEnvelope();
+                envelope.Initialize(@event, handler, dispatch, cancellationToken);
+
+                if (!TryAdmitSync(envelope))
                 {
-                    var newArray = ArrayPool<Task<bool>>.Shared.Rent(taskArray.Length * 2);
-                    Array.Copy(taskArray, newArray, taskCount);
-                    ArrayPool<Task<bool>>.Shared.Return(taskArray, clearArray: true);
-                    taskArray = newArray;
+                    if (!await TryAdmitWithReturnAsync(envelope, cancellationToken).ConfigureAwait(false))
+                    {
+                        return;
+                    }
                 }
 
-                var envelope = RentEnvelope();
-                envelope.Initialize(@event, handler, handlerType, cancellationToken);
-                taskArray[taskCount++] = _processingBlock.SendAsync(envelope, cancellationToken);
                 handlerCount++;
             }
 
             Interlocked.Increment(ref _publishedCount);
             Interlocked.Exchange(ref _registeredHandlers, handlerCount);
-
-            for (var i = 0; i < taskCount; i++)
-            {
-                await taskArray[i].ConfigureAwait(false);
-            }
         }
         finally
         {
             enumerator.Dispose();
-            if (taskArray is not null)
+        }
+    }
+
+    private async ValueTask<bool> TryAdmitWithReturnAsync(EventEnvelope envelope, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await TryAdmitAsync(envelope, cancellationToken).ConfigureAwait(false))
             {
-                ArrayPool<Task<bool>>.Shared.Return(taskArray, clearArray: true);
+                return true;
             }
         }
+        catch
+        {
+            ReturnEnvelope(envelope);
+            throw;
+        }
+
+        ReturnEnvelope(envelope);
+        return false;
     }
 
     /// <inheritdoc />
@@ -239,17 +374,59 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         CompatibilityHelpers.ThrowIfNull(@event);
         cancellationToken.ThrowIfCancellationRequested();
         var messageId = @event.MessageId;
-        var handlerType = HandlerTypeCache.GetEventHandlerType(@event.GetType());
+        var dispatch = GetEventDispatch(@event.GetType());
+        if (dispatch is null)
+        {
+            return new EventPublishReceipt(messageId, []);
+        }
+
+        var handlers = dispatch.ResolveHandlers(_serviceProvider);
+
+        // Fast path for the common single-handler array case.
+        if (handlers is object?[] singleArray && singleArray.Length == 1)
+        {
+            var singleHandler = singleArray[0];
+            if (singleHandler is null)
+            {
+                return new EventPublishReceipt(messageId, []);
+            }
+
+            var singleCompletion = new TaskCompletionSource<ProcessingResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var singleEnvelope = RentEnvelope();
+            singleEnvelope.Initialize(@event, singleHandler, dispatch, handlerToken);
+            singleEnvelope.Completion = singleCompletion;
+
+            var singleHandlerType = singleHandler.GetType();
+            if (TryAdmitSync(singleEnvelope))
+            {
+                Interlocked.Increment(ref _publishedCount);
+                Interlocked.Exchange(ref _registeredHandlers, 1);
+
+                var result = cancellationToken.CanBeCanceled
+                    ? await singleCompletion.Task.WaitAsync(cancellationToken).ConfigureAwait(false)
+                    : await singleCompletion.Task.ConfigureAwait(false);
+                var singleReceipt = CreateReceipt(singleHandlerType, result);
+                return new EventPublishReceipt(messageId, [singleReceipt]);
+            }
+
+            Interlocked.Increment(ref _publishedCount);
+            Interlocked.Exchange(ref _registeredHandlers, 1);
+            var admittedReceipt = await PublishTrackedHandlerAsync(singleEnvelope, singleHandlerType, singleCompletion)
+                .WaitAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return new EventPublishReceipt(messageId, [admittedReceipt]);
+        }
+
         Task<EventHandlerReceipt>? firstDelivery = null;
         List<Task<EventHandlerReceipt>>? deliveries = null;
         var handlerCount = 0;
 
-        foreach (var handler in _serviceProvider.GetServices(handlerType))
+        foreach (var handler in handlers)
         {
             if (handler is null) continue;
             var completion = new TaskCompletionSource<ProcessingResult>(TaskCreationOptions.RunContinuationsAsynchronously);
             var envelope = RentEnvelope();
-            envelope.Initialize(@event, handler, handlerType, handlerToken);
+            envelope.Initialize(@event, handler, dispatch, handlerToken);
             envelope.Completion = completion;
             var delivery = PublishTrackedHandlerAsync(envelope, handler.GetType(), completion);
             if (handlerCount == 0)
@@ -289,7 +466,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         bool accepted;
         try
         {
-            accepted = await _processingBlock.SendAsync(envelope).ConfigureAwait(false);
+            accepted = TryAdmitSync(envelope) || await TryAdmitAsync(envelope, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -303,104 +480,479 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             return new EventHandlerReceipt(handlerType, EventHandlerStatus.Rejected);
         }
 
-        // Faulted Dataflow blocks can discard queued deliveries without invoking their delegate.
-        if (!completion.Task.IsCompleted)
-            await Task.WhenAny(completion.Task, _processingBlock.Completion).ConfigureAwait(false);
-
-        if (completion.Task.IsCompleted)
-        {
-            var result = await completion.Task.ConfigureAwait(false);
-            return new EventHandlerReceipt(handlerType,
-                result.Success ? EventHandlerStatus.Succeeded : EventHandlerStatus.Failed, result);
-        }
-
-        var failure = _processingBlock.Completion.Exception?.GetBaseException()
-            ?? new InvalidOperationException("The event bus terminated before this handler delivery completed.");
-        return new EventHandlerReceipt(handlerType, EventHandlerStatus.Aborted, ProcessingResult.Failed(failure));
+        var result = await completion.Task.ConfigureAwait(false);
+        return CreateReceipt(handlerType, result);
     }
 
-    private Task DispatchEventWithPipeline(EventEnvelope envelope)
-        => envelope.Completion is { } completion
-            ? ProcessTrackedEventWithPipeline(envelope, completion)
-            : ProcessEventWithPipeline(envelope);
-
-    private async Task ProcessTrackedEventWithPipeline(EventEnvelope envelope,
-        TaskCompletionSource<ProcessingResult> completion)
+    private static EventHandlerReceipt CreateReceipt(Type handlerType, ProcessingResult result)
     {
+        if (result.Success)
+        {
+            return new EventHandlerReceipt(handlerType, EventHandlerStatus.Succeeded, result);
+        }
+
+        if (ReferenceEquals(result.Data, AbortedSentinel))
+        {
+            return new EventHandlerReceipt(handlerType, EventHandlerStatus.Aborted, ProcessingResult.Failed(result.Exception!));
+        }
+
+        return new EventHandlerReceipt(handlerType, EventHandlerStatus.Failed, result);
+    }
+
+    private bool IsClosed() => (Volatile.Read(ref _writerState) & ClosedBit) != 0;
+
+    private bool TryEnterWriteGate()
+    {
+        while (true)
+        {
+            var state = Volatile.Read(ref _writerState);
+            if ((state & ClosedBit) != 0)
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref _writerState, state + 1, state) == state)
+            {
+                return true;
+            }
+        }
+    }
+
+    private void ExitWriteGate()
+    {
+        if (Interlocked.Decrement(ref _writerState) == ClosedBit)
+        {
+            OnWritersDrained();
+        }
+    }
+
+    private void OnWritersDrained()
+    {
+        _channel.Writer.TryComplete();
+        if (Interlocked.CompareExchange(ref _runningWorkers, 0, 0) == 0)
+        {
+            _workersDrained.TrySetResult(true);
+        }
+    }
+
+    private bool TryAcquireCapacity()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _inFlight);
+            if (current >= _boundedCapacity)
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref _inFlight, current + 1, current) == current)
+            {
+                return true;
+            }
+        }
+    }
+
+    private void ReleaseCapacity()
+    {
+        Interlocked.Decrement(ref _inFlight);
+        if (Volatile.Read(ref _waitingProducers) > 0)
+        {
+            WakeOneWaiter();
+        }
+    }
+
+    private void WakeOneWaiter()
+    {
+        while (_waiters.TryDequeue(out var waiter))
+        {
+            if (waiter.TrySetResult(true))
+            {
+                return;
+            }
+        }
+    }
+
+    private void RejectAllWaiters()
+    {
+        while (_waiters.TryDequeue(out var waiter))
+        {
+            waiter.TrySetResult(false);
+        }
+    }
+
+    private async ValueTask<bool> AcquireCapacityAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            if (IsClosed())
+            {
+                return false;
+            }
+
+            if (TryAcquireCapacity())
+            {
+                return true;
+            }
+
+            var waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _waiters.Enqueue(waiter);
+            Interlocked.Increment(ref _waitingProducers);
+            try
+            {
+                if (IsClosed())
+                {
+                    waiter.TrySetResult(false);
+                    return false;
+                }
+
+                if (TryAcquireCapacity())
+                {
+                    // Mark stale waiter as handled; if ReleaseCapacity already targeted it, pass wakeup forward.
+                    if (!waiter.TrySetResult(false))
+                    {
+                        WakeOneWaiter();
+                    }
+
+                    return true;
+                }
+
+                if (cancellationToken.CanBeCanceled)
+                {
+                    using var registration = cancellationToken.Register(
+                        static state =>
+                        {
+                            if (state is TaskCompletionSource<bool> tcs)
+                            {
+                                tcs.TrySetCanceled();
+                            }
+                        },
+                        waiter);
+                    try
+                    {
+                        if (!await waiter.Task.ConfigureAwait(false))
+                        {
+                            return false;
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw new OperationCanceledException(cancellationToken);
+                    }
+                }
+                else
+                {
+                    if (!await waiter.Task.ConfigureAwait(false))
+                    {
+                        return false;
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _waitingProducers);
+            }
+        }
+    }
+
+    private bool TryAdmitSync(EventEnvelope envelope)
+    {
+        if (IsClosed())
+        {
+            return false;
+        }
+
+        if (!TryAcquireCapacity())
+        {
+            return false;
+        }
+
+        if (!TryEnterWriteGate())
+        {
+            ReleaseCapacity();
+            return false;
+        }
+
         try
         {
-            await ProcessEventWithPipeline(envelope).ConfigureAwait(false);
+            _channel.Writer.TryWrite(envelope);
+            EnsureWorkerAvailable();
+            return true;
         }
-        catch (Exception ex)
+        finally
         {
-            // The core returns its envelope to the pool, so retain the tracker separately.
-            completion.TrySetResult(ProcessingResult.Failed(ex));
-            throw;
+            ExitWriteGate();
         }
     }
 
-    private IMessageProcessor GetCoreProcessor(Type eventType) =>
-        _coreProcessors.GetOrAdd(eventType, static type =>
+    private async ValueTask<bool> TryAdmitAsync(EventEnvelope envelope, CancellationToken cancellationToken)
+    {
+        if (!await AcquireCapacityAsync(cancellationToken).ConfigureAwait(false))
         {
-            var invoker = EventHandlerInvokerCache.Get(type);
-            return new CoreMessageProcessor((message, context, ct) =>
-                new ValueTask(invoker(context.Handler!, (IEvent)message, ct)));
-        });
+            return false;
+        }
 
-    private Task ProcessEventWithPipeline(EventEnvelope envelope)
+        if (cancellationToken.IsCancellationRequested)
+        {
+            ReleaseCapacity();
+            throw new OperationCanceledException(cancellationToken);
+        }
+
+        if (!TryEnterWriteGate())
+        {
+            ReleaseCapacity();
+            return false;
+        }
+
+        try
+        {
+            _channel.Writer.TryWrite(envelope);
+            EnsureWorkerAvailable();
+            return true;
+        }
+        finally
+        {
+            ExitWriteGate();
+        }
+    }
+
+    private void EnsureWorkerAvailable()
+    {
+        if (Volatile.Read(ref _startedWorkers) >= _maxDegreeOfParallelism || Volatile.Read(ref _idleWorkers) > 0)
+        {
+            return;
+        }
+
+        TrySpawnWorker();
+    }
+
+    private void TrySpawnWorker()
+    {
+        while (true)
+        {
+            var started = Volatile.Read(ref _startedWorkers);
+            if (started >= _maxDegreeOfParallelism || Volatile.Read(ref _idleWorkers) > 0)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _startedWorkers, started + 1, started) == started)
+            {
+                Interlocked.Increment(ref _runningWorkers);
+                var restoreFlow = false;
+                AsyncFlowControl flowControl = default;
+                if (!ExecutionContext.IsFlowSuppressed())
+                {
+                    flowControl = ExecutionContext.SuppressFlow();
+                    restoreFlow = true;
+                }
+
+                try
+                {
+                    _ = Task.Factory.StartNew(
+                        static state => state is EventBus bus ? bus.RunWorkerLoopAsync() : Task.CompletedTask,
+                        this,
+                        CancellationToken.None,
+                        TaskCreationOptions.DenyChildAttach,
+                        TaskScheduler.Default);
+                }
+                finally
+                {
+                    if (restoreFlow)
+                    {
+                        flowControl.Undo();
+                    }
+                }
+
+                return;
+            }
+        }
+    }
+
+    private async Task RunWorkerLoopAsync()
+    {
+        var reader = _channel.Reader;
+        try
+        {
+            while (true)
+            {
+                while (reader.TryRead(out var envelope))
+                {
+                    if (Volatile.Read(ref _faultException) is { } fault)
+                    {
+                        AbortEnvelope(envelope, fault);
+                        continue;
+                    }
+
+                    if (Volatile.Read(ref _startedWorkers) < _maxDegreeOfParallelism &&
+                        Volatile.Read(ref _idleWorkers) == 0 &&
+                        reader.TryPeek(out _))
+                    {
+                        TrySpawnWorker();
+                    }
+
+                    var pending = ExecuteEnvelope(envelope);
+                    if (!pending.IsCompletedSuccessfully)
+                    {
+                        await pending.ConfigureAwait(false);
+                    }
+                }
+
+                var trackIdle = Volatile.Read(ref _startedWorkers) < _maxDegreeOfParallelism;
+                if (trackIdle)
+                {
+                    Interlocked.Increment(ref _idleWorkers);
+                }
+
+                bool hasMore;
+                try
+                {
+                    hasMore = await reader.WaitToReadAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (trackIdle)
+                    {
+                        Interlocked.Decrement(ref _idleWorkers);
+                    }
+                }
+
+                if (!hasMore)
+                {
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _runningWorkers) == 0 &&
+                Interlocked.CompareExchange(ref _writerState, 0, 0) == ClosedBit)
+            {
+                _workersDrained.TrySetResult(true);
+            }
+        }
+    }
+
+    private EventTypeDispatch? GetEventDispatch(Type eventType) =>
+        _eventDispatches.TryGetValue(eventType, out var dispatch)
+            ? dispatch
+            : _eventDispatches.GetOrAdd(eventType, _createEventDispatch);
+
+    private EventTypeDispatch? CreateEventDispatch(Type eventType)
+    {
+#if NETCOREAPP3_0_OR_GREATER
+        if (RuntimeFeature.IsDynamicCodeSupported)
+        {
+            if (_useGeneratedDispatch)
+            {
+                return CreateGeneratedEventDispatch(eventType);
+            }
+
+            return CreateDynamicEventDispatch(eventType);
+        }
+
+        // NativeAOT trims the RuntimeFeature.IsDynamicCodeSupported branch above so reflection stays unreachable.
+        return CreateGeneratedEventDispatch(eventType);
+#else
+        return CreateDynamicEventDispatch(eventType);
+#endif
+    }
+
+    private EventTypeDispatch CreateDynamicEventDispatch(Type eventType)
+    {
+        var handlerType = HandlerTypeCache.GetEventHandlerType(eventType);
+        var enumerableHandlerType = typeof(IEnumerable<>).MakeGenericType(handlerType);
+        var invoker = EventHandlerInvokerCache.Get(eventType);
+        var coreProcessor = new CoreMessageProcessor((message, context, ct) =>
+            new ValueTask(invoker(context.Handler!, (IEvent)message, ct)));
+        var cachedPipeline = _canCachePipelines ? _pipelineBuilder.Build(coreProcessor) : null;
+
+        return new EventTypeDispatch(
+            eventType,
+            handlerType,
+            sp => (IEnumerable<object?>?)sp.GetService(enumerableHandlerType) ?? Array.Empty<object>(),
+            coreProcessor,
+            cachedPipeline);
+    }
+
+#if NETCOREAPP3_0_OR_GREATER
+    private EventTypeDispatch? CreateGeneratedEventDispatch(Type eventType)
+    {
+        if (_serviceProvider is not IKeyedServiceProvider keyedProvider)
+        {
+            throw new InvalidOperationException(
+                $"No generated handler dispatcher found for event type {eventType.Name}. Use AddGeneratedHandlers for NativeAOT event dispatch.");
+        }
+
+        if (keyedProvider.GetKeyedService(
+                typeof(Tuple<Func<IServiceProvider, IEnumerable<object>>, Type, Func<object, object, CancellationToken, Task>>),
+                (typeof(IEventHandler<>), eventType))
+            is Tuple<Func<IServiceProvider, IEnumerable<object>>, Type, Func<object, object, CancellationToken, Task>> generated)
+        {
+            var invoker = generated.Item3;
+            var coreProcessor = new CoreMessageProcessor((message, context, ct) =>
+                new ValueTask(invoker(context.Handler!, message, ct)));
+            var cachedPipeline = _canCachePipelines ? _pipelineBuilder.Build(coreProcessor) : null;
+
+            return new EventTypeDispatch(
+                eventType,
+                generated.Item2,
+                generated.Item1,
+                coreProcessor,
+                cachedPipeline);
+        }
+
+        return null;
+    }
+#endif
+
+    private ValueTask ExecuteEnvelope(EventEnvelope envelope)
     {
         // EventBus handlers execute asynchronously in their own independent transaction context, never inside the
-        // publisher's transaction; detach any IdempotencyCommitScope captured by ActionBlock's ExecutionContext.
+        // publisher's transaction; detach any ambient IdempotencyCommitScope.
         IdempotencyCommitScope.ClearAmbient();
         ValueTask<ProcessingResult> processTask;
         try
         {
-            var eventType = envelope.Event.GetType();
-            var pipeline = _canCachePipelines
-                ? _cachedPipelines.GetOrAdd(eventType, type => _pipelineBuilder.Build(GetCoreProcessor(type)))
-                : _pipelineBuilder.Build(GetCoreProcessor(eventType));
+            var dispatch = envelope.Dispatch;
+            var pipeline = dispatch.CachedPipeline ?? _pipelineBuilder.Build(dispatch.CoreProcessor);
+            var handlerConcreteType = envelope.Handler.GetType();
 
-            // Create processing context (struct - stack allocated)
             var context = new ProcessingContext
             {
                 Component = "EventBus",
                 Handler = envelope.Handler,
-                HandlerType = envelope.HandlerType,
-                Metadata = _contextMetadata.GetOrAdd((eventType, envelope.Handler.GetType()),
-                    static types => ImmutableDictionary<string, object>.Empty
-                        .Add("EventType", types.EventType.Name)
-                        .Add("HandlerType", types.HandlerType.Name))
+                HandlerType = dispatch.HandlerType,
+                Metadata = dispatch.GetMetadata(handlerConcreteType)
             };
 
-            // Process through the pipeline
             processTask = pipeline.ProcessAsync(envelope.Event, context, envelope.CancellationToken);
         }
         catch (Exception ex)
         {
-            ReturnEnvelope(envelope);
-            return Task.FromException(ex);
+            HandleEnvelopeFailure(envelope, ex);
+            return default;
         }
 
         if (processTask.IsCompletedSuccessfully)
         {
             FinishEventWithPipeline(envelope, processTask.Result);
-            return Task.CompletedTask;
+            return default;
         }
 
         return CompleteEventWithPipelineAsync(envelope, processTask);
     }
 
-    private async Task CompleteEventWithPipelineAsync(EventEnvelope envelope, ValueTask<ProcessingResult> processTask)
+    private async ValueTask CompleteEventWithPipelineAsync(EventEnvelope envelope, ValueTask<ProcessingResult> processTask)
     {
         ProcessingResult result;
         try
         {
             result = await processTask.ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
-            ReturnEnvelope(envelope);
-            throw;
+            HandleEnvelopeFailure(envelope, ex);
+            return;
         }
 
         FinishEventWithPipeline(envelope, result);
@@ -412,12 +964,11 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         {
             if (!result.Success && result.Exception != null)
             {
-                // Lock-free failure count increment
                 Interlocked.Increment(ref _failedCount);
 
                 _logger.LogError(result.Exception,
                     "Failed to process event {EventType} with handler {HandlerType}: {Message}",
-                    envelope.Event.GetType().Name,
+                    envelope.Dispatch.EventType.Name,
                     envelope.Handler.GetType().Name,
                     result.Message);
             }
@@ -426,36 +977,132 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
         finally
         {
-            // Return envelope to pool for reuse
+            ReleaseCapacity();
+            ReturnEnvelope(envelope);
+        }
+    }
+
+    private void AbortEnvelope(EventEnvelope envelope, Exception fault)
+    {
+        try
+        {
+            envelope.Completion?.TrySetResult(new ProcessingResult
+            {
+                Success = false,
+                Exception = fault,
+                Data = AbortedSentinel
+            });
+        }
+        finally
+        {
+            ReleaseCapacity();
+            ReturnEnvelope(envelope);
+        }
+    }
+
+    private void FaultBus(Exception exception)
+    {
+        Interlocked.CompareExchange(ref _faultException, exception, null);
+        IsRunning = false;
+
+        int newState;
+        while (true)
+        {
+            var state = Volatile.Read(ref _writerState);
+            if ((state & ClosedBit) != 0)
+            {
+                break;
+            }
+
+            newState = state | ClosedBit;
+            if (Interlocked.CompareExchange(ref _writerState, newState, state) == state)
+            {
+                RejectAllWaiters();
+                if (newState == ClosedBit)
+                {
+                    OnWritersDrained();
+                }
+
+                break;
+            }
+        }
+    }
+
+    private void HandleEnvelopeFailure(EventEnvelope envelope, Exception exception)
+    {
+        try
+        {
+            Interlocked.Increment(ref _failedCount);
+
+            _logger.LogError(exception,
+                "Failed to process event {EventType} with handler {HandlerType}: {Message}",
+                envelope.Dispatch.EventType.Name,
+                envelope.Handler.GetType().Name,
+                exception.Message);
+
+            envelope.Completion?.TrySetResult(ProcessingResult.Failed(exception));
+            if (exception is not OperationCanceledException)
+            {
+                FaultBus(exception);
+            }
+        }
+        finally
+        {
+            ReleaseCapacity();
             ReturnEnvelope(envelope);
         }
     }
 
     private EventEnvelope RentEnvelope()
     {
-        if (!_envelopePool.TryTake(out var envelope))
+        if (_maxPooledEnvelopes == 0)
+        {
             return new EventEnvelope();
+        }
 
-        Interlocked.Decrement(ref _pooledEnvelopeCount);
-        return envelope;
+        var fast = Interlocked.Exchange(ref _fastEnvelope, null);
+        if (fast is not null)
+        {
+            Interlocked.Decrement(ref _pooledEnvelopeCount);
+            return fast;
+        }
+
+        if (_envelopeQueue.TryDequeue(out var envelope))
+        {
+            Interlocked.Decrement(ref _pooledEnvelopeCount);
+            return envelope;
+        }
+
+        return new EventEnvelope();
     }
 
     private void ReturnEnvelope(EventEnvelope envelope)
     {
         envelope.Reset();
-        // Reserve capacity before publishing the envelope to concurrent renters.
-        if (Interlocked.Increment(ref _pooledEnvelopeCount) <= _maxPooledEnvelopes)
-            _envelopePool.Add(envelope);
-        else
+        if (_maxPooledEnvelopes == 0)
+        {
+            return;
+        }
+
+        if (Interlocked.Increment(ref _pooledEnvelopeCount) > _maxPooledEnvelopes)
+        {
             Interlocked.Decrement(ref _pooledEnvelopeCount);
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _fastEnvelope, envelope, null) is null)
+        {
+            return;
+        }
+
+        _envelopeQueue.Enqueue(envelope);
     }
+
     /// <summary>
     /// Executes get metrics.
     /// </summary>
-
     public IEventBusMetrics GetMetrics()
     {
-        // Lock-free reads using Interlocked.Read for 64-bit values
         return new EventBusMetrics
         {
             PublishedCount = Interlocked.Read(ref _publishedCount),
@@ -464,30 +1111,105 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         };
     }
 
-    private class EventBusMetrics : IEventBusMetrics
+    private sealed class EventBusMetrics : IEventBusMetrics
     {
         public long PublishedCount { get; init; }
         public long FailedCount { get; init; }
         public int RegisteredHandlers { get; init; }
     }
 
+    private sealed class EventTypeDispatch
+    {
+        private SingleHandlerCache? _singleHandlerCache;
+        private ConcurrentDictionary<Type, ImmutableDictionary<string, object>>? _multiHandlerMetadata;
+        private readonly Func<Type, ImmutableDictionary<string, object>> _createMetadata;
+
+        public EventTypeDispatch(
+            Type eventType,
+            Type handlerType,
+            Func<IServiceProvider, IEnumerable<object?>> resolveHandlers,
+            IMessageProcessor coreProcessor,
+            IMessageProcessor? cachedPipeline)
+        {
+            EventType = eventType;
+            HandlerType = handlerType;
+            ResolveHandlers = resolveHandlers;
+            CoreProcessor = coreProcessor;
+            CachedPipeline = cachedPipeline;
+            _createMetadata = CreateMetadata;
+        }
+
+        public Type EventType { get; }
+        public Type HandlerType { get; }
+        public Func<IServiceProvider, IEnumerable<object?>> ResolveHandlers { get; }
+        public IMessageProcessor CoreProcessor { get; }
+        public IMessageProcessor? CachedPipeline { get; }
+
+        public ImmutableDictionary<string, object> GetMetadata(Type handlerConcreteType)
+        {
+            var single = Volatile.Read(ref _singleHandlerCache);
+            if (single is not null)
+            {
+                if (ReferenceEquals(single.HandlerType, handlerConcreteType))
+                {
+                    return single.Metadata;
+                }
+            }
+            else
+            {
+                var created = new SingleHandlerCache(handlerConcreteType, CreateMetadata(handlerConcreteType));
+                var existing = Interlocked.CompareExchange(ref _singleHandlerCache, created, null);
+                if (existing is null)
+                {
+                    return created.Metadata;
+                }
+
+                if (ReferenceEquals(existing.HandlerType, handlerConcreteType))
+                {
+                    return existing.Metadata;
+                }
+            }
+
+            var map = Volatile.Read(ref _multiHandlerMetadata);
+            if (map is null)
+            {
+                var created = new ConcurrentDictionary<Type, ImmutableDictionary<string, object>>();
+                map = Interlocked.CompareExchange(ref _multiHandlerMetadata, created, null) ?? created;
+            }
+
+            return map.TryGetValue(handlerConcreteType, out var existingMetadata)
+                ? existingMetadata
+                : map.GetOrAdd(handlerConcreteType, _createMetadata);
+        }
+
+        private ImmutableDictionary<string, object> CreateMetadata(Type handlerConcreteType)
+            => ImmutableDictionary<string, object>.Empty
+                .Add("EventType", EventType.Name)
+                .Add("HandlerType", handlerConcreteType.Name);
+
+        private sealed class SingleHandlerCache(Type handlerType, ImmutableDictionary<string, object> metadata)
+        {
+            public Type HandlerType { get; } = handlerType;
+            public ImmutableDictionary<string, object> Metadata { get; } = metadata;
+        }
+    }
+
     /// <summary>
     /// Poolable envelope for event processing.
-    /// Supports Initialize/Reset pattern for ObjectPool reuse.
     /// </summary>
-    private class EventEnvelope
+    private sealed class EventEnvelope
     {
         public IEvent Event { get; private set; } = null!;
         public object Handler { get; private set; } = null!;
-        public Type HandlerType { get; private set; } = null!;
+        public EventTypeDispatch Dispatch { get; private set; } = null!;
         public CancellationToken CancellationToken { get; private set; }
         public TaskCompletionSource<ProcessingResult>? Completion { get; set; }
 
-        public void Initialize(IEvent @event, object handler, Type handlerType, CancellationToken cancellationToken)
+        public void Initialize(IEvent @event, object handler, EventTypeDispatch dispatch, CancellationToken cancellationToken)
         {
             Event = @event;
             Handler = handler;
-            HandlerType = handlerType;
+            Dispatch = dispatch;
             CancellationToken = cancellationToken;
         }
 
@@ -495,19 +1217,52 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         {
             Event = null!;
             Handler = null!;
-            HandlerType = null!;
+            Dispatch = null!;
             CancellationToken = default;
             Completion = null;
         }
     }
 
     /// <summary>
-    /// Disposes the event bus by completing the processing block.
+    /// Disposes the event bus by closing admission, cancelling pending admission waiters, and draining queued events.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
         IsRunning = false;
-        _processingBlock.Complete();
-        await _processingBlock.Completion.ConfigureAwait(false);
+
+        int newState;
+        while (true)
+        {
+            var state = Volatile.Read(ref _writerState);
+            if ((state & ClosedBit) != 0)
+            {
+                await _workersDrained.Task.ConfigureAwait(false);
+                if (Volatile.Read(ref _faultException) is { } existingFault)
+                {
+                    ExceptionDispatchInfo.Capture(existingFault).Throw();
+                }
+
+                return;
+            }
+
+            newState = state | ClosedBit;
+            if (Interlocked.CompareExchange(ref _writerState, newState, state) == state)
+            {
+                break;
+            }
+        }
+
+        RejectAllWaiters();
+
+        if (newState == ClosedBit)
+        {
+            OnWritersDrained();
+        }
+
+        await _workersDrained.Task.ConfigureAwait(false);
+        if (Volatile.Read(ref _faultException) is { } fault)
+        {
+            ExceptionDispatchInfo.Capture(fault).Throw();
+        }
     }
 }

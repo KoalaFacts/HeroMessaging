@@ -3,9 +3,12 @@ using HeroMessaging.Abstractions.Commands;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Handlers;
+using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Queries;
 using HeroMessaging.Processing;
+using HeroMessaging.Processing.Decorators;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace HeroMessaging.Tests.Unit.Processing;
@@ -396,6 +399,99 @@ public sealed class ZeroAllocationHotPathTests
         await counter.Completed.WaitAsync(TimeSpan.FromSeconds(5), ct);
         Assert.Equal(WarmupIterations + MeasuredIterations, eventBus.GetMetrics().PublishedCount);
         Assert.Equal(0, eventBus.GetMetrics().FailedCount);
+    }
+
+    [Fact]
+    public void ProcessingContext_WithCorrelationAndTypedLookup_AllocatesZeroBytes()
+    {
+        var messageId = Guid.NewGuid();
+        var baseContext = new ProcessingContext("EventBus");
+        string? corr = null;
+        string? caus = null;
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            var ctx = baseContext.WithCorrelation(messageId, "corr-1", "caus-1");
+            corr = ctx.GetMetadataReference<string>("CorrelationId");
+            caus = ctx.GetMetadataReference<string>("CausationId");
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            var ctx = baseContext.WithCorrelation(messageId, "corr-1", "caus-1");
+            corr = ctx.GetMetadataReference<string>("CorrelationId");
+            caus = ctx.GetMetadataReference<string>("CausationId");
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+        Assert.Equal("corr-1", corr);
+        Assert.Equal("caus-1", caus);
+    }
+
+    [Fact]
+    public void CorrelationContextDecorator_SteadyStateSyncExecution_AllocatesMinimalBytes()
+    {
+        var inner = new CoreMessageProcessor((_, _, _) => ValueTask.CompletedTask);
+        var decorator = new CorrelationContextDecorator(inner, NullLogger<CorrelationContextDecorator>.Instance);
+        var message = new PingEvent();
+        var context = new ProcessingContext("EventBus");
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(decorator.ProcessAsync(message, context, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            Assert.True(decorator.ProcessAsync(message, context, CancellationToken.None).IsCompletedSuccessfully);
+        }
+        var allocatedPerDelivery = (GC.GetAllocatedBytesForCurrentThread() - before) / (double)MeasuredIterations;
+
+        // 128 B/delivery standalone in InProcessAllocationBenchmark (down from 616 B); xUnit carries extra AsyncLocal entries
+        // so ExecutionContext copy-on-write on set + restore costs ~216 B/delivery inside the test host.
+        Assert.True(allocatedPerDelivery <= 256.0, $"Expected <= 256 B/delivery, actual {allocatedPerDelivery:F2} B/delivery.");
+    }
+
+    [Fact]
+    public async Task EventBus_SyncPublishProducerPath_AllocatesMinimalBytesInSteadyState()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var counter = new CountingEventHandler(MeasuredIterations);
+        using var provider = new ServiceCollection()
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton<IEventHandler<PingEvent>>(counter)
+            .BuildServiceProvider();
+        await using var eventBus = new EventBus(
+            provider,
+            NullLogger<EventBus>.Instance,
+            new EventBusOptions { BoundedCapacity = 4096, MaxDegreeOfParallelism = 1, MaxPooledEnvelopes = 2048 });
+        var @event = new PingEvent();
+
+        // Warm pool and worker across two passes before measuring steady-state producer allocations.
+        for (var pass = 0; pass < 2; pass++)
+        {
+            for (var i = 0; i < MeasuredIterations; i++)
+            {
+                Assert.True(eventBus.PublishAsync(@event, CancellationToken.None).IsCompletedSuccessfully);
+            }
+
+            await counter.Completed.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            counter.Reset(MeasuredIterations);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            Assert.True(eventBus.PublishAsync(@event, CancellationToken.None).IsCompletedSuccessfully);
+        }
+        var allocatedPerEvent = (GC.GetAllocatedBytesForCurrentThread() - before) / (double)MeasuredIterations;
+
+        await counter.Completed.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        // MS.DI GetService(IEnumerable<T>) allocates a 32 B array per call plus amortized Channel segment chunks.
+        Assert.True(allocatedPerEvent <= 64.0, $"Expected <= 64 B/event on producer path, actual {allocatedPerEvent:F2} B/event.");
     }
 
     private sealed class PingEvent : IEvent

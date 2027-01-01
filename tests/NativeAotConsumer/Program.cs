@@ -74,10 +74,11 @@ foreach (var assembly in new[] { typeof(InMemoryMessageStorage).Assembly, typeof
 }
 Console.WriteLine($"NATIVE_AOT runtime={Environment.Version} framework={RuntimeInformation.FrameworkDescription} rid={RuntimeInformation.RuntimeIdentifier} dynamicCodeSupported={RuntimeFeature.IsDynamicCodeSupported} dynamicCodeCompiled={RuntimeFeature.IsDynamicCodeCompiled}");
 Console.WriteLine($"PASS generatedHandlers=1 handlerCalls={state.Calls} asyncDisposals={state.Disposals} storage=store/query/update/delete/expiry package={expectedIdentity}");
-Console.WriteLine("SCOPE: typed handler and in-memory storage on the recorded SDK/runtime/RID only; no EventBus dynamic routing, external services, or performance acceptance.");
+Console.WriteLine("SCOPE: typed handler, EventBus/Command/Query generated dispatch, and in-memory storage on the recorded SDK/runtime/RID only; no external services or performance acceptance.");
 
 await QueryScenarios.RunAsync();
 await CommandScenarios.RunAsync();
+await EventBusScenarios.RunAsync();
 
 Console.WriteLine("NATIVE_AOT_PASS");
 return 0;
