@@ -113,6 +113,49 @@ public sealed class EventBusInlineReceiptTests
         }
     }
 
+    [Fact]
+    public async Task SingleReaderConcurrency_MixedPublishAndPublishAndWait_CompletesWithoutDeadlockOrLoss()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const int writers = 4;
+        const int eventsPerWriter = 100;
+        const int expectedTotal = writers * eventsPerWriter * 2;
+        var handled = 0;
+        var allHandled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        await using var provider = new ServiceCollection()
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton<IEventHandler<InlineEvent>>(new SyncHandler(_ =>
+            {
+                if (Interlocked.Increment(ref handled) == expectedTotal)
+                {
+                    allHandled.TrySetResult();
+                }
+            }))
+            .BuildServiceProvider();
+        await using var bus = new EventBus(provider, null, new EventBusOptions { MaxDegreeOfParallelism = 1, BoundedCapacity = 128 });
+
+        var tasks = new Task[writers];
+        for (var w = 0; w < writers; w++)
+        {
+            tasks[w] = Task.Run(async () =>
+            {
+                for (var i = 0; i < eventsPerWriter; i++)
+                {
+                    await bus.PublishAsync(new InlineEvent(), ct);
+                    var receipt = await bus.PublishAndWaitAsync(new InlineEvent(), ct);
+                    Assert.True(receipt.Success);
+                    Assert.Single(receipt.Handlers);
+                    Assert.Equal(EventHandlerStatus.Succeeded, receipt.Handlers[0].Status);
+                }
+            }, ct);
+        }
+
+        await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(15), ct);
+        await allHandled.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+        Assert.Equal(expectedTotal, Volatile.Read(ref handled));
+    }
+
     private sealed class InlineEvent : IEvent
     {
         public Guid MessageId { get; } = Guid.NewGuid();

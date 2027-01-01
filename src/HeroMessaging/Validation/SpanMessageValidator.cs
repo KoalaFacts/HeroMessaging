@@ -38,6 +38,17 @@ public readonly ref struct SpanMessageValidator<T> : ISpanValidator<T> where T :
     {
         errorCount = 0;
 
+        if (message is null)
+        {
+            if (errors.Length > 0)
+            {
+                errors[0] = "Message cannot be null";
+            }
+
+            errorCount = 1;
+            return false;
+        }
+
         if (_requireMessageId && message.MessageId == Guid.Empty)
         {
             if (errorCount < errors.Length)
@@ -107,10 +118,12 @@ public readonly ref struct CompositeSpanValidator<T, TFirst, TSecond> : ISpanVal
     /// <inheritdoc />
     public bool Validate(T message, Span<string> errors, out int errorCount)
     {
-        _first.Validate(message, errors, out var firstCount);
+        _first.Validate(message, errors, out var rawFirstCount);
+        var firstCount = Math.Max(0, rawFirstCount);
         var secondOffset = Math.Min(firstCount, errors.Length);
         var remaining = errors[secondOffset..];
-        _second.Validate(message, remaining, out var secondCount);
+        _second.Validate(message, remaining, out var rawSecondCount);
+        var secondCount = Math.Max(0, rawSecondCount);
         errorCount = firstCount + secondCount;
         return errorCount == 0;
     }

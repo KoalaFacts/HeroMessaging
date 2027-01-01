@@ -53,6 +53,19 @@ public sealed class SpanMessageValidatorTests
     }
 
     [Fact]
+    public void SpanMessageValidator_NullMessage_ReturnsError()
+    {
+        var validator = new SpanMessageValidator<TestMessage>(requireMessageId: true, requireCorrelationId: true);
+        Span<string> errors = new string[validator.MaxErrors];
+
+        var isValid = SpanValidatorRunner.Validate<TestMessage, SpanMessageValidator<TestMessage>>(null!, ref validator, errors, out var count);
+
+        Assert.False(isValid);
+        Assert.Equal(1, count);
+        Assert.Equal("Message cannot be null", errors[0]);
+    }
+
+    [Fact]
     public void CompositeSpanValidator_AllowsRefStruct_ChainsValidatorsWithZeroAllocation()
     {
         var message = new TestMessage(Guid.NewGuid(), "corr-ok");

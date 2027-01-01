@@ -108,7 +108,9 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
         _channel = Channel.CreateUnbounded<EventEnvelope>(new UnboundedChannelOptions
         {
-            SingleReader = settings.MaxDegreeOfParallelism == 1,
+            // TryAcquireInlineSlot and ReleaseInlineSlot call _channel.Reader.TryPeek(out _)
+            // concurrently with worker reads even when MaxDegreeOfParallelism == 1.
+            SingleReader = false,
             SingleWriter = false,
             AllowSynchronousContinuations = false
         });
@@ -1021,6 +1023,18 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                         CancellationToken.None,
                         TaskCreationOptions.DenyChildAttach,
                         TaskScheduler.Default);
+                }
+                catch
+                {
+                    Interlocked.Decrement(ref _startedWorkers);
+                    Interlocked.Decrement(ref _concurrencyBudget);
+                    if (Interlocked.Decrement(ref _runningWorkers) == 0 &&
+                        Interlocked.CompareExchange(ref _writerState, 0, 0) == ClosedBit)
+                    {
+                        _workersDrained.TrySetResult(true);
+                    }
+
+                    throw;
                 }
                 finally
                 {
