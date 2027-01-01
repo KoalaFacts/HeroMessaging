@@ -384,7 +384,7 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
         if (Interlocked.Increment(ref _pooledCount) <= _maxPooledInstances)
         {
             _aesPool.Add(aes);
-            if (Volatile.Read(ref _disposed) != 0)
+            if (Interlocked.CompareExchange(ref _disposed, 0, 0) != 0)
             {
                 DrainAesPool();
             }

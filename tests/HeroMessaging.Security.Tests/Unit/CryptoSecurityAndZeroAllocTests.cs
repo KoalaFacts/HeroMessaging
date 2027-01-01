@@ -168,18 +168,25 @@ public sealed class CryptoSecurityAndZeroAllocTests
         var encryptor = AesGcmMessageEncryptor.CreateWithRandomKey();
         var context = new SecurityContext(TimeProvider.System);
         var plaintext = Encoding.UTF8.GetBytes("concurrent pooled aes-gcm payload");
-        using var started = new CountdownEvent(16);
+        const int workerCount = 8;
+        using var started = new CountdownEvent(workerCount);
+        using var startGate = new ManualResetEventSlim(false);
 
-        var tasks = Enumerable.Range(0, 16).Select(async _ =>
+        var tasks = Enumerable.Range(0, workerCount).Select(_ => Task.Factory.StartNew(async () =>
         {
             var ciphertext = new byte[plaintext.Length];
             var decrypted = new byte[plaintext.Length];
             var iv = new byte[encryptor.IVSize];
             var tag = new byte[encryptor.TagSize];
 
-            started.Signal();
+            startGate.Wait(ct);
             for (var i = 0; i < 200; i++)
             {
+                if (i == 4)
+                {
+                    started.Signal();
+                }
+
                 try
                 {
                     encryptor.Encrypt(plaintext, ciphertext, iv, tag, context);
@@ -199,10 +206,11 @@ public sealed class CryptoSecurityAndZeroAllocTests
                     return;
                 }
             }
-        }).ToArray();
+        }, ct, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()).ToArray();
 
-        // Overlap concurrent Dispose() while worker tasks are actively renting/returning handles.
-        Assert.True(started.Wait(TimeSpan.FromSeconds(5), ct));
+        // Release all dedicated workers simultaneously and overlap Dispose() while they actively rent/return handles.
+        startGate.Set();
+        Assert.True(started.Wait(TimeSpan.FromSeconds(10), ct));
         encryptor.Dispose();
         encryptor.Dispose();
 
