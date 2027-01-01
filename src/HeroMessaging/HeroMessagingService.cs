@@ -41,7 +41,7 @@ public class HeroMessagingService(
     ILogger<HeroMessagingService>? logger = null,
     IQueueProcessor? queueProcessor = null,
     IOutboxProcessor? outboxProcessor = null,
-    IInboxProcessor? inboxProcessor = null) : IHeroMessaging, IHandlerCancellableEventPublisher
+    IInboxProcessor? inboxProcessor = null) : IHeroMessaging, IHandlerCancellableEventPublisher, ITypedCommandSender, ITypedQuerySender
 {
     private readonly ICommandProcessor _commandProcessor = commandProcessor;
     private readonly IQueryProcessor _queryProcessor = queryProcessor;
@@ -85,6 +85,36 @@ public class HeroMessagingService(
     {
         Interlocked.Increment(ref _queriesSent);
         return _queryProcessor.SendAsync(query, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task SendCommandAsync<TCommand>(TCommand command, CancellationToken cancellationToken = default)
+        where TCommand : ICommand
+    {
+        Interlocked.Increment(ref _commandsSent);
+        return _commandProcessor is ITypedCommandSender typed
+            ? typed.SendCommandAsync(command, cancellationToken)
+            : _commandProcessor.SendAsync(command, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<TResponse> SendCommandAsync<TCommand, TResponse>(TCommand command, CancellationToken cancellationToken = default)
+        where TCommand : ICommand<TResponse>
+    {
+        Interlocked.Increment(ref _commandsSent);
+        return _commandProcessor is ITypedCommandSender typed
+            ? typed.SendCommandAsync<TCommand, TResponse>(command, cancellationToken)
+            : _commandProcessor.SendAsync(command, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<TResponse> SendQueryAsync<TQuery, TResponse>(TQuery query, CancellationToken cancellationToken = default)
+        where TQuery : IQuery<TResponse>
+    {
+        Interlocked.Increment(ref _queriesSent);
+        return _queryProcessor is ITypedQuerySender typed
+            ? typed.SendQueryAsync<TQuery, TResponse>(query, cancellationToken)
+            : _queryProcessor.SendAsync(query, cancellationToken);
     }
     /// <summary>
     /// Executes publish async.

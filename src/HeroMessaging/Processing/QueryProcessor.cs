@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Handlers;
 using HeroMessaging.Abstractions.Idempotency;
 using HeroMessaging.Abstractions.Messages;
@@ -14,8 +15,8 @@ using Microsoft.Extensions.Logging;
 namespace HeroMessaging.Processing;
 
 /// <summary>
-/// Zero-allocation query processor using SemaphoreSlim for serialization.
-/// Eliminates TaskCompletionSource and async lambda allocations.
+/// Zero-allocation concurrent query processor.
+/// Eliminates lock contention, TaskCompletionSource, and async lambda allocations on synchronous completions.
 /// </summary>
 /// <remarks>
 /// When an <see cref="IIdempotencyStore"/> and an <see cref="IIdempotencyPolicy"/> are registered (for example by
@@ -25,25 +26,24 @@ namespace HeroMessaging.Processing;
 /// failures and cancellations are not cached. A response read back from a durable store as JSON is converted to the
 /// response type with the registered <see cref="IJsonSerializer"/>.
 /// </remarks>
-public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
+public class QueryProcessor : IQueryProcessor, IProcessor, ITypedQuerySender, IAsyncDisposable
 {
     private readonly IServiceProvider _serviceProvider;
     private readonly ILogger<QueryProcessor> _logger;
     private readonly TimeProvider _timeProvider;
-    private readonly SemaphoreSlim _processingLock = new(1, 1);
     private readonly ProcessorMetricsCollector _metrics;
     private readonly IdempotencyDecorator? _idempotency;
     private const string QueryInvocationKey = "HeroMessaging.QueryProcessor.Invocation";
     private volatile bool _isRunning = true;
+
     /// <summary>
     /// Gets is running.
     /// </summary>
-
     public bool IsRunning => _isRunning;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="QueryProcessor"/> class.
     /// </summary>
-
     public QueryProcessor(IServiceProvider serviceProvider, ILogger<QueryProcessor>? logger = null, TimeProvider? timeProvider = null)
     {
         _serviceProvider = serviceProvider;
@@ -52,10 +52,10 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
         _metrics = new ProcessorMetricsCollector(_timeProvider);
         _idempotency = CreateIdempotency(serviceProvider, _timeProvider);
     }
+
     /// <summary>
     /// Executes send async.
     /// </summary>
-
     public Task<TResponse> SendAsync<TResponse>(IQuery<TResponse> query, CancellationToken cancellationToken = default)
     {
         if (query is null)
@@ -81,7 +81,7 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
             }
             else
             {
-                // Resolve before waiting to preserve handler lifetime and failure ordering.
+                // Resolve before checking cancellation to preserve handler lifetime and failure ordering.
                 generated = ResolveGeneratedHandler(query);
             }
 #else
@@ -93,11 +93,10 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
             return Task.FromException<TResponse>(ex);
         }
 
-        if (_idempotency is null && _processingLock.Wait(0))
+        if (_idempotency is null)
         {
             if (cancellationToken.IsCancellationRequested)
             {
-                _processingLock.Release();
                 return Task.FromCanceled<TResponse>(cancellationToken);
             }
 
@@ -111,14 +110,12 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
             }
             catch (OperationCanceledException ex)
             {
-                _processingLock.Release();
                 return RethrowAsync<TResponse>(ex);
             }
             catch (Exception ex)
             {
                 _metrics.RecordFailure();
                 _logger.LogError(ex, "Error processing query {QueryType}", query.GetType().Name);
-                _processingLock.Release();
                 return Task.FromException<TResponse>(ex);
             }
 
@@ -126,17 +123,85 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
             {
                 var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
                 _metrics.RecordSuccess((long)elapsedMs);
-                _processingLock.Release();
                 return execution;
             }
 
-            return CompleteAfterLockAsync(query, execution, startTime);
+            return CompleteAsync(query, execution, startTime);
         }
 
-        return SendSlowAsync(query, handler, dynamicInvoker, generated, cancellationToken);
+        return SendIdempotentAsync(query, new QueryInvocation<TResponse>(handler, dynamicInvoker, generated), cancellationToken);
     }
 
-    private async Task<TResponse> CompleteAfterLockAsync<TResponse>(IQuery<TResponse> query,
+    /// <inheritdoc />
+    public Task<TResponse> SendQueryAsync<TQuery, TResponse>(TQuery query, CancellationToken cancellationToken = default)
+        where TQuery : IQuery<TResponse>
+    {
+        if (query is null)
+        {
+            return Task.FromException<TResponse>(new ArgumentNullException(nameof(query)));
+        }
+
+        if (!_isRunning)
+        {
+            return Task.FromException<TResponse>(new ObjectDisposedException(nameof(QueryProcessor)));
+        }
+
+        if (!typeof(TQuery).IsSealed && query.GetType() != typeof(TQuery))
+        {
+            return SendAsync<TResponse>(query, cancellationToken);
+        }
+
+        IQueryHandler<TQuery, TResponse> handler;
+        try
+        {
+            handler = _serviceProvider.GetService<IQueryHandler<TQuery, TResponse>>()
+                ?? throw new InvalidOperationException($"No handler found for query type {typeof(TQuery).Name}");
+        }
+        catch (Exception ex)
+        {
+            return Task.FromException<TResponse>(ex);
+        }
+
+        if (_idempotency is null)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled<TResponse>(cancellationToken);
+            }
+
+            var startTime = _timeProvider.GetTimestamp();
+            Task<TResponse> execution;
+            bool ranToCompletion;
+            try
+            {
+                execution = handler.HandleAsync(query, cancellationToken);
+                ranToCompletion = execution.Status == TaskStatus.RanToCompletion;
+            }
+            catch (OperationCanceledException ex)
+            {
+                return RethrowAsync<TResponse>(ex);
+            }
+            catch (Exception ex)
+            {
+                _metrics.RecordFailure();
+                _logger.LogError(ex, "Error processing query {QueryType}", typeof(TQuery).Name);
+                return Task.FromException<TResponse>(ex);
+            }
+
+            if (ranToCompletion)
+            {
+                var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+                _metrics.RecordSuccess((long)elapsedMs);
+                return execution;
+            }
+
+            return CompleteAsync(query, execution, startTime);
+        }
+
+        return SendIdempotentAsync(query, new TypedQueryInvocation<TQuery, TResponse>(handler), cancellationToken);
+    }
+
+    private async Task<TResponse> CompleteAsync<TResponse>(IQuery<TResponse> query,
         Task<TResponse> execution, long startTime)
     {
         try
@@ -156,24 +221,16 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
             _logger.LogError(ex, "Error processing query {QueryType}", query.GetType().Name);
             throw;
         }
-        finally
-        {
-            _processingLock.Release();
-        }
     }
 
-    private async Task<TResponse> SendSlowAsync<TResponse>(IQuery<TResponse> query, object? handler,
-        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
-        Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken)
+    private async Task<TResponse> SendIdempotentAsync<TResponse>(IQuery<TResponse> query,
+        IQueryInvocation invocation, CancellationToken cancellationToken)
     {
-        await _processingLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
             var startTime = _timeProvider.GetTimestamp();
-            var result = _idempotency is null
-                ? await Invoke(query, handler, dynamicInvoker, generated, cancellationToken).ConfigureAwait(false)
-                : await InvokeIdempotentAsync(query, handler, dynamicInvoker, generated, cancellationToken).ConfigureAwait(false);
+            var result = await InvokeIdempotentAsync(query, invocation, cancellationToken).ConfigureAwait(false);
             var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
 
             _metrics.RecordSuccess((long)elapsedMs);
@@ -188,10 +245,6 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
             _metrics.RecordFailure();
             _logger.LogError(ex, "Error processing query {QueryType}", query.GetType().Name);
             throw;
-        }
-        finally
-        {
-            _processingLock.Release();
         }
     }
 
@@ -209,13 +262,12 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
             ? generated(query, cancellationToken)
             : dynamicInvoker!(handler!, query, cancellationToken);
 
-    private async Task<TResponse> InvokeIdempotentAsync<TResponse>(IQuery<TResponse> query, object? handler,
-        Func<object, IQuery<TResponse>, CancellationToken, Task<TResponse>>? dynamicInvoker,
-        Func<object, CancellationToken, Task<TResponse>>? generated, CancellationToken cancellationToken)
+    private async Task<TResponse> InvokeIdempotentAsync<TResponse>(IQuery<TResponse> query,
+        IQueryInvocation invocation, CancellationToken cancellationToken)
     {
         // The query itself is the context's handler so the key names the query type on both dispatch paths.
         var context = new ProcessingContext(nameof(QueryProcessor)) { Handler = query }
-            .WithMetadata(QueryInvocationKey, new QueryInvocation<TResponse>(handler, dynamicInvoker, generated));
+            .WithMetadata(QueryInvocationKey, invocation);
         var result = await _idempotency!.ProcessAsync(query, context, cancellationToken).ConfigureAwait(false);
         if (!result.Success)
         {
@@ -253,6 +305,13 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
     {
         public async Task<object?> InvokeAsync(IMessage query, CancellationToken cancellationToken) =>
             await Invoke((IQuery<TResponse>)query, handler, dynamicInvoker, generated, cancellationToken).ConfigureAwait(false);
+    }
+
+    private sealed class TypedQueryInvocation<TQuery, TResponse>(IQueryHandler<TQuery, TResponse> handler) : IQueryInvocation
+        where TQuery : IQuery<TResponse>
+    {
+        public async Task<object?> InvokeAsync(IMessage query, CancellationToken cancellationToken) =>
+            await handler.HandleAsync((TQuery)query, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -309,7 +368,6 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
     /// <summary>
     /// Executes get metrics.
     /// </summary>
-
     public IQueryProcessorMetrics GetMetrics() => _metrics.GetQueryMetrics();
 
     /// <summary>
@@ -318,7 +376,6 @@ public class QueryProcessor : IQueryProcessor, IProcessor, IAsyncDisposable
     public ValueTask DisposeAsync()
     {
         _isRunning = false;
-        _processingLock.Dispose();
         return CompatibilityHelpers.CompletedValueTask;
     }
 }
