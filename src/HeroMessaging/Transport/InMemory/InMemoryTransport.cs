@@ -21,6 +21,7 @@ public class InMemoryTransport(
 
     private readonly InMemoryTransportOptions _options = options ?? throw new ArgumentNullException(nameof(options));
     private readonly ITransportInstrumentation _instrumentation = instrumentation ?? NoOpTransportInstrumentation.Instance;
+    private readonly bool _hasInstrumentation = instrumentation is not null && instrumentation is not NoOpTransportInstrumentation;
     private readonly ConcurrentDictionary<string, InMemoryQueue> _queues = new();
     private readonly ConcurrentDictionary<string, InMemoryTopic> _topics = new();
     private readonly ConcurrentDictionary<string, InMemoryConsumer> _consumers = new();
@@ -103,10 +104,40 @@ public class InMemoryTransport(
     }
 
     /// <inheritdoc/>
-    public async Task SendAsync(TransportAddress destination, TransportEnvelope envelope, CancellationToken cancellationToken = default)
+    public Task SendAsync(TransportAddress destination, TransportEnvelope envelope, CancellationToken cancellationToken = default)
     {
         EnsureConnected();
 
+        if (!_hasInstrumentation && !_options.SimulateNetworkDelay)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled(cancellationToken);
+            }
+
+            if (!_queues.TryGetValue(destination.Name, out var fastQueue))
+            {
+                fastQueue = _queues.GetOrAdd(destination.Name, name => new InMemoryQueue(name, _options.MaxQueueLength, _options.DropWhenFull));
+            }
+
+            return fastQueue.TryEnqueueSync(envelope)
+                ? Task.CompletedTask
+                : SendFastSlowAsync(fastQueue, destination.Name, envelope, cancellationToken);
+        }
+
+        return SendInstrumentedAsync(destination, envelope, cancellationToken);
+    }
+
+    private async Task SendFastSlowAsync(InMemoryQueue queue, string destinationName, TransportEnvelope envelope, CancellationToken cancellationToken)
+    {
+        if (!await queue.EnqueueAsync(envelope, cancellationToken).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException($"Queue '{destinationName}' is full and DropWhenFull is false");
+        }
+    }
+
+    private async Task SendInstrumentedAsync(TransportAddress destination, TransportEnvelope envelope, CancellationToken cancellationToken)
+    {
         // Start send activity for distributed tracing
         var activity = _instrumentation.StartSendActivity(envelope, destination.Name, Name);
         var startTime = _timeProvider.GetTimestamp();
@@ -127,7 +158,10 @@ public class InMemoryTransport(
                 await CompatibilityHelpers.DelayAsync(TimeSpan.FromMilliseconds(delay), _timeProvider, cancellationToken);
             }
 
-            var queue = _queues.GetOrAdd(destination.Name, name => new InMemoryQueue(name, _options.MaxQueueLength, _options.DropWhenFull));
+            if (!_queues.TryGetValue(destination.Name, out var queue))
+            {
+                queue = _queues.GetOrAdd(destination.Name, name => new InMemoryQueue(name, _options.MaxQueueLength, _options.DropWhenFull));
+            }
 
             if (!await queue.EnqueueAsync(envelope, cancellationToken))
             {
@@ -150,10 +184,30 @@ public class InMemoryTransport(
     }
 
     /// <inheritdoc/>
-    public async Task PublishAsync(TransportAddress topic, TransportEnvelope envelope, CancellationToken cancellationToken = default)
+    public Task PublishAsync(TransportAddress topic, TransportEnvelope envelope, CancellationToken cancellationToken = default)
     {
         EnsureConnected();
 
+        if (!_hasInstrumentation && !_options.SimulateNetworkDelay)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Task.FromCanceled(cancellationToken);
+            }
+
+            if (!_topics.TryGetValue(topic.Name, out var fastTopic))
+            {
+                fastTopic = _topics.GetOrAdd(topic.Name, static name => new InMemoryTopic(name));
+            }
+
+            return fastTopic.PublishAsync(envelope, cancellationToken);
+        }
+
+        return PublishInstrumentedAsync(topic, envelope, cancellationToken);
+    }
+
+    private async Task PublishInstrumentedAsync(TransportAddress topic, TransportEnvelope envelope, CancellationToken cancellationToken)
+    {
         // Start publish activity for distributed tracing
         var activity = _instrumentation.StartPublishActivity(envelope, topic.Name, Name);
         var startTime = _timeProvider.GetTimestamp();
@@ -174,7 +228,10 @@ public class InMemoryTransport(
                 await CompatibilityHelpers.DelayAsync(TimeSpan.FromMilliseconds(delay), _timeProvider, cancellationToken);
             }
 
-            var inMemoryTopic = _topics.GetOrAdd(topic.Name, name => new InMemoryTopic(name));
+            if (!_topics.TryGetValue(topic.Name, out var inMemoryTopic))
+            {
+                inMemoryTopic = _topics.GetOrAdd(topic.Name, static name => new InMemoryTopic(name));
+            }
 
             await inMemoryTopic.PublishAsync(envelope, cancellationToken);
 

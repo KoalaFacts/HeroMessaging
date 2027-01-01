@@ -46,11 +46,12 @@ public class GZipCompressionProvider : ICompressionProvider
             return [];
         }
 
-        using var output = new MemoryStream();
+        var initialCapacity = Math.Min(Math.Max(data.Length / 2, 256), 65536);
+        using var output = new PooledBufferStream(initialCapacity);
 
         var gzipLevel = MapCompressionLevel(level);
 
-        using (var gzip = new GZipStream(output, gzipLevel))
+        using (var gzip = new GZipStream(output, gzipLevel, leaveOpen: true))
         {
 #if NETSTANDARD2_0
             await gzip.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
@@ -59,7 +60,7 @@ public class GZipCompressionProvider : ICompressionProvider
 #endif
         }
 
-        return output.ToArray();
+        return output.WrittenSpan.ToArray();
     }
 
     /// <inheritdoc />
@@ -142,7 +143,7 @@ public class GZipCompressionProvider : ICompressionProvider
 
         var gzipLevel = MapCompressionLevel(level);
 
-        using var output = new MemoryStream(destination.Length);
+        using var output = new PooledBufferStream(Math.Max(destination.Length, 256));
         using (var gzip = new GZipStream(output, gzipLevel, leaveOpen: true))
         {
 #if NETSTANDARD2_0
@@ -161,18 +162,13 @@ public class GZipCompressionProvider : ICompressionProvider
 #endif
         }
 
-        var bytesWritten = (int)output.Position;
+        var bytesWritten = output.WrittenCount;
         if (bytesWritten > destination.Length)
         {
             throw new ArgumentException($"Destination buffer too small. Required: {bytesWritten}, Available: {destination.Length}");
         }
 
-        if (!output.TryGetBuffer(out var segment))
-        {
-            throw new InvalidOperationException("Compressed output buffer is unavailable.");
-        }
-
-        segment.AsSpan(0, bytesWritten).CopyTo(destination);
+        output.WrittenSpan.CopyTo(destination);
         return bytesWritten;
     }
 

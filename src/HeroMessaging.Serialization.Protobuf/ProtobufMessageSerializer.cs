@@ -1,4 +1,5 @@
 using HeroMessaging.Abstractions.Serialization;
+using HeroMessaging.Internal;
 using ProtoBuf;
 using ProtoBuf.Meta;
 using System;
@@ -110,9 +111,9 @@ public class ProtobufMessageSerializer(
             return [];
         }
 
-        using var stream = new MemoryStream();
+        using var stream = new PooledBufferStream();
         _typeModel.Serialize(stream, message);
-        var data = stream.ToArray();
+        var data = stream.WrittenSpan.ToArray();
 
         if (_options.MaxMessageSize > 0 && data.Length > _options.MaxMessageSize)
         {
@@ -176,10 +177,10 @@ public class ProtobufMessageSerializer(
     {
         if (message == null) return 0;
 
-        using var stream = new MemoryStream();
+        using var stream = new PooledBufferStream(Math.Max(destination.Length, 256));
         _typeModel.Serialize(stream, message);
 
-        var bytesWritten = (int)stream.Position;
+        var bytesWritten = stream.WrittenCount;
         if (_options.MaxMessageSize > 0 && bytesWritten > _options.MaxMessageSize)
         {
             throw new InvalidOperationException($"Serialized message size ({bytesWritten} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
@@ -190,12 +191,7 @@ public class ProtobufMessageSerializer(
             throw new ArgumentException($"Destination buffer too small. Required: {bytesWritten}, Available: {destination.Length}");
         }
 
-        if (!stream.TryGetBuffer(out var segment))
-        {
-            throw new InvalidOperationException("Serialized output buffer is unavailable.");
-        }
-
-        segment.AsSpan(0, bytesWritten).CopyTo(destination);
+        stream.WrittenSpan.CopyTo(destination);
         return bytesWritten;
     }
     /// <summary>
@@ -322,7 +318,7 @@ public class TypedProtobufMessageSerializer(
             return [];
         }
 
-        using var stream = new MemoryStream();
+        using var stream = new PooledBufferStream();
 
         if (_options.IncludeTypeInformation && message != null)
         {
@@ -334,7 +330,7 @@ public class TypedProtobufMessageSerializer(
         // Write the actual message
         _typeModel.SerializeWithLengthPrefix(stream, message, typeof(T), PrefixStyle.Base128, 0);
 
-        var data = stream.ToArray();
+        var data = stream.WrittenSpan.ToArray();
 
         if (_options.MaxMessageSize > 0 && data.Length > _options.MaxMessageSize)
         {
@@ -418,7 +414,7 @@ public class TypedProtobufMessageSerializer(
     {
         if (message == null) return 0;
 
-        using var stream = new MemoryStream();
+        using var stream = new PooledBufferStream(Math.Max(destination.Length, 256));
 
         if (_options.IncludeTypeInformation && message != null)
         {
@@ -428,7 +424,7 @@ public class TypedProtobufMessageSerializer(
 
         _typeModel.SerializeWithLengthPrefix(stream, message, typeof(T), PrefixStyle.Base128, 0);
 
-        var bytesWritten = (int)stream.Position;
+        var bytesWritten = stream.WrittenCount;
         if (_options.MaxMessageSize > 0 && bytesWritten > _options.MaxMessageSize)
         {
             throw new InvalidOperationException($"Serialized message size ({bytesWritten} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
@@ -439,12 +435,7 @@ public class TypedProtobufMessageSerializer(
             throw new ArgumentException($"Destination buffer too small. Required: {bytesWritten}, Available: {destination.Length}");
         }
 
-        if (!stream.TryGetBuffer(out var segment))
-        {
-            throw new InvalidOperationException("Serialized output buffer is unavailable.");
-        }
-
-        segment.AsSpan(0, bytesWritten).CopyTo(destination);
+        stream.WrittenSpan.CopyTo(destination);
         return bytesWritten;
     }
     /// <summary>

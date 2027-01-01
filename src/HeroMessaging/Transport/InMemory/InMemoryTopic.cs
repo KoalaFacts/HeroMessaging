@@ -5,12 +5,18 @@ using Microsoft.Extensions.Logging;
 namespace HeroMessaging.Transport.InMemory;
 
 /// <summary>
-/// In-memory topic for pub/sub pattern
-/// Broadcasts messages to all subscribed consumers
+/// In-memory topic for pub/sub pattern.
+/// Broadcasts messages to all subscribed consumers using a lock-free subscription snapshot.
 /// </summary>
 internal class InMemoryTopic
 {
     private readonly ConcurrentDictionary<string, InMemoryConsumer> _subscriptions = new();
+#if NET9_0_OR_GREATER
+    private readonly Lock _snapshotLock = new();
+#else
+    private readonly object _snapshotLock = new();
+#endif
+    private InMemoryConsumer[] _subscriptionSnapshot = [];
     private readonly ILogger<InMemoryTopic>? _logger;
     private readonly string _topicName;
     private long _publishedCount;
@@ -25,40 +31,68 @@ internal class InMemoryTopic
     public long PublishedCount => Interlocked.Read(ref _publishedCount);
     public long PendingMessages => Interlocked.Read(ref _pendingMessages);
 
-    public async Task PublishAsync(TransportEnvelope envelope, CancellationToken cancellationToken = default)
+    public Task PublishAsync(TransportEnvelope envelope, CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _publishedCount);
 
-        // Broadcast to all subscriptions in parallel
-        var tasks = _subscriptions.Values.Select(async subscription =>
+        var snapshot = Volatile.Read(ref _subscriptionSnapshot);
+        if (snapshot.Length == 0)
         {
-            try
-            {
-                Interlocked.Increment(ref _pendingMessages);
-                await subscription.DeliverMessageAsync(envelope, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                // Log error but don't fail publishing
-                // Individual consumer failures shouldn't affect other consumers
-                _logger?.LogWarning(ex, "Failed to deliver message to consumer {ConsumerId} on topic {TopicName}", subscription.ConsumerId, _topicName);
-            }
-            finally
-            {
-                Interlocked.Decrement(ref _pendingMessages);
-            }
-        });
+            return Task.CompletedTask;
+        }
 
-        await Task.WhenAll(tasks);
+        if (snapshot.Length == 1)
+        {
+            return DeliverToSubscriberAsync(snapshot[0], envelope, cancellationToken);
+        }
+
+        var tasks = new Task[snapshot.Length];
+        for (var i = 0; i < snapshot.Length; i++)
+        {
+            tasks[i] = DeliverToSubscriberAsync(snapshot[i], envelope, cancellationToken);
+        }
+
+        return Task.WhenAll(tasks);
+    }
+
+    private async Task DeliverToSubscriberAsync(InMemoryConsumer subscription, TransportEnvelope envelope, CancellationToken cancellationToken)
+    {
+        try
+        {
+            Interlocked.Increment(ref _pendingMessages);
+            await subscription.DeliverMessageAsync(envelope, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Log error but don't fail publishing
+            // Individual consumer failures shouldn't affect other consumers
+            _logger?.LogWarning(ex, "Failed to deliver message to consumer {ConsumerId} on topic {TopicName}", subscription.ConsumerId, _topicName);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _pendingMessages);
+        }
     }
 
     public void AddSubscription(InMemoryConsumer consumer)
     {
-        _subscriptions.TryAdd(consumer.ConsumerId, consumer);
+        lock (_snapshotLock)
+        {
+            if (_subscriptions.TryAdd(consumer.ConsumerId, consumer))
+            {
+                Volatile.Write(ref _subscriptionSnapshot, [.. _subscriptions.Values]);
+            }
+        }
     }
 
     public void RemoveSubscription(InMemoryConsumer consumer)
     {
-        _subscriptions.TryRemove(consumer.ConsumerId, out _);
+        lock (_snapshotLock)
+        {
+            if (_subscriptions.TryRemove(consumer.ConsumerId, out _))
+            {
+                Volatile.Write(ref _subscriptionSnapshot, [.. _subscriptions.Values]);
+            }
+        }
     }
 }

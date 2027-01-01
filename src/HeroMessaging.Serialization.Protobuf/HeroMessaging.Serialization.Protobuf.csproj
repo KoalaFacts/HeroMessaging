@@ -14,6 +14,11 @@
   </ItemGroup>
 
 	<ItemGroup>
+		<Compile Include="..\Shared\PooledByteBufferWriter.cs" Link="Utilities\PooledByteBufferWriter.cs" />
+		<Compile Include="..\Shared\PooledBufferStream.cs" Link="Utilities\PooledBufferStream.cs" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<None Include="..\..\README.md" Pack="true" PackagePath="\" />
 	</ItemGroup>
 

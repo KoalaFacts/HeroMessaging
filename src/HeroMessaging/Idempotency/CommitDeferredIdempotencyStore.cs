@@ -102,7 +102,39 @@ internal sealed class IdempotencyCommitScope
     /// Clears any inherited ambient scope on the current async flow (for example at asynchronous dispatch
     /// boundaries like <see cref="Processing.EventBus"/> workers that run independent transactions).
     /// </summary>
-    public static void ClearAmbient() => Ambient.Value = null;
+    public static void ClearAmbient()
+    {
+        if (Ambient.Value is not null)
+        {
+            Ambient.Value = null;
+        }
+    }
+
+    /// <summary>
+    /// Suspends the current ambient scope without allocating an <see cref="AsyncLocal{T}"/> copy-on-write frame
+    /// when no scope is active.
+    /// </summary>
+    public static IdempotencyCommitScope? SuspendAmbient()
+    {
+        var previous = Ambient.Value;
+        if (previous is not null)
+        {
+            Ambient.Value = null;
+        }
+
+        return previous;
+    }
+
+    /// <summary>
+    /// Restores a scope previously returned by <see cref="SuspendAmbient"/>.
+    /// </summary>
+    public static void RestoreAmbient(IdempotencyCommitScope? previous)
+    {
+        if (previous is not null)
+        {
+            Ambient.Value = previous;
+        }
+    }
 
     /// <summary>
     /// Opens a scope, or returns <see langword="null"/> when an active outer scope is already present (the outer one owns the writes).

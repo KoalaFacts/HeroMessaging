@@ -57,36 +57,62 @@ internal class InMemoryQueue : IDisposable, IAsyncDisposable
         _channel = Channel.CreateBounded<TransportEnvelope>(options);
     }
 
-    public async ValueTask<bool> EnqueueAsync(TransportEnvelope envelope, CancellationToken cancellationToken = default)
+    public bool TryEnqueueSync(TransportEnvelope envelope)
+    {
+        if (!_channel.Writer.TryWrite(envelope))
+        {
+            return false;
+        }
+
+        RecordEnqueued();
+        return true;
+    }
+
+    public ValueTask<bool> EnqueueAsync(TransportEnvelope envelope, CancellationToken cancellationToken = default)
+    {
+        if (!cancellationToken.IsCancellationRequested && _channel.Writer.TryWrite(envelope))
+        {
+            RecordEnqueued();
+            return new ValueTask<bool>(true);
+        }
+
+        return EnqueueSlowAsync(envelope, cancellationToken);
+    }
+
+    private async ValueTask<bool> EnqueueSlowAsync(TransportEnvelope envelope, CancellationToken cancellationToken)
     {
         try
         {
-            await _channel.Writer.WriteAsync(envelope, cancellationToken);
-            Interlocked.Increment(ref _messageCount);
-
-            // In DropOldest mode, depth should never exceed maxQueueLength
-            // because the channel drops the oldest message when full
-            if (_dropWhenFull)
-            {
-                // Use a compare-exchange loop to ensure depth doesn't exceed max
-                long currentDepth;
-                long newDepth;
-                do
-                {
-                    currentDepth = Interlocked.Read(ref _depth);
-                    newDepth = Math.Min(currentDepth + 1, _maxQueueLength);
-                } while (Interlocked.CompareExchange(ref _depth, newDepth, currentDepth) != currentDepth);
-            }
-            else
-            {
-                Interlocked.Increment(ref _depth);
-            }
-
+            await _channel.Writer.WriteAsync(envelope, cancellationToken).ConfigureAwait(false);
+            RecordEnqueued();
             return true;
         }
         catch (ChannelClosedException)
         {
             return false;
+        }
+    }
+
+    private void RecordEnqueued()
+    {
+        Interlocked.Increment(ref _messageCount);
+
+        // In DropOldest mode, depth should never exceed maxQueueLength
+        // because the channel drops the oldest message when full
+        if (_dropWhenFull)
+        {
+            // Use a compare-exchange loop to ensure depth doesn't exceed max
+            long currentDepth;
+            long newDepth;
+            do
+            {
+                currentDepth = Interlocked.Read(ref _depth);
+                newDepth = Math.Min(currentDepth + 1, _maxQueueLength);
+            } while (Interlocked.CompareExchange(ref _depth, newDepth, currentDepth) != currentDepth);
+        }
+        else
+        {
+            Interlocked.Increment(ref _depth);
         }
     }
 

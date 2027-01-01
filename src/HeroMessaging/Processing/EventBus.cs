@@ -53,6 +53,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     private int _waitingProducers;
     private int _writerState;
     private int _startedWorkers;
+    private int _concurrencyBudget;
     private int _runningWorkers;
     private int _idleWorkers;
 
@@ -363,127 +364,327 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     /// <inheritdoc />
     public Task<EventPublishReceipt> PublishAndWaitAsync(IEvent @event, CancellationToken cancellationToken = default)
         // The caller's token cancels waiting, not handler execution or pending admission.
-        => PublishAndWaitCoreAsync(@event, CancellationToken.None, cancellationToken);
+        => PublishAndWaitCore(@event, CancellationToken.None, cancellationToken);
 
     /// <inheritdoc />
     Task<EventPublishReceipt> IHandlerCancellableEventPublisher.PublishAndWaitWithHandlerCancellationAsync(
         IEvent @event, CancellationToken cancellationToken)
-        => PublishAndWaitCoreAsync(@event, cancellationToken, cancellationToken);
+        => PublishAndWaitCore(@event, cancellationToken, cancellationToken);
 
-    private async Task<EventPublishReceipt> PublishAndWaitCoreAsync(IEvent @event, CancellationToken handlerToken,
+    private Task<EventPublishReceipt> PublishAndWaitCore(IEvent @event, CancellationToken handlerToken,
         CancellationToken cancellationToken)
     {
-        CompatibilityHelpers.ThrowIfNull(@event);
-        cancellationToken.ThrowIfCancellationRequested();
+        if (@event is null)
+        {
+            return Task.FromException<EventPublishReceipt>(new ArgumentNullException(nameof(@event)));
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<EventPublishReceipt>(cancellationToken);
+        }
+
         var messageId = @event.MessageId;
         var dispatch = GetEventDispatch(@event.GetType());
         if (dispatch is null)
         {
-            return new EventPublishReceipt(messageId, []);
+            return Task.FromResult(new EventPublishReceipt(messageId, []));
         }
 
         var handlers = dispatch.ResolveHandlers(_serviceProvider);
-
-        // Fast path for the common single-handler array case.
-        if (handlers is object?[] singleArray && singleArray.Length == 1)
+        if (handlers is object?[] array)
         {
-            var singleHandler = singleArray[0];
-            if (singleHandler is null)
-            {
-                return new EventPublishReceipt(messageId, []);
-            }
-
-            var singleCompletion = new TaskCompletionSource<ProcessingResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var singleEnvelope = RentEnvelope();
-            singleEnvelope.Initialize(@event, singleHandler, dispatch, handlerToken);
-            singleEnvelope.Completion = singleCompletion;
-
-            var singleHandlerType = singleHandler.GetType();
-            if (TryAdmitSync(singleEnvelope))
-            {
-                Interlocked.Increment(ref _publishedCount);
-                Interlocked.Exchange(ref _registeredHandlers, 1);
-
-                var result = cancellationToken.CanBeCanceled
-                    ? await singleCompletion.Task.WaitAsync(cancellationToken).ConfigureAwait(false)
-                    : await singleCompletion.Task.ConfigureAwait(false);
-                var singleReceipt = CreateReceipt(singleHandlerType, result);
-                return new EventPublishReceipt(messageId, [singleReceipt]);
-            }
-
-            Interlocked.Increment(ref _publishedCount);
-            Interlocked.Exchange(ref _registeredHandlers, 1);
-            var admittedReceipt = await PublishTrackedHandlerAsync(singleEnvelope, singleHandlerType, singleCompletion)
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
-            return new EventPublishReceipt(messageId, [admittedReceipt]);
+            return PublishAndWaitArray(dispatch, @event, messageId, array, handlerToken, cancellationToken);
         }
 
-        Task<EventHandlerReceipt>? firstDelivery = null;
-        List<Task<EventHandlerReceipt>>? deliveries = null;
-        var handlerCount = 0;
-
+        List<object>? handlerList = null;
         foreach (var handler in handlers)
         {
             if (handler is null) continue;
-            var completion = new TaskCompletionSource<ProcessingResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var envelope = RentEnvelope();
-            envelope.Initialize(@event, handler, dispatch, handlerToken);
-            envelope.Completion = completion;
-            var delivery = PublishTrackedHandlerAsync(envelope, handler.GetType(), completion);
-            if (handlerCount == 0)
+            (handlerList ??= []).Add(handler);
+        }
+
+        if (handlerList is null)
+        {
+            return Task.FromResult(new EventPublishReceipt(messageId, []));
+        }
+
+        return PublishAndWaitArray(dispatch, @event, messageId, [.. handlerList], handlerToken, cancellationToken);
+    }
+
+    private Task<EventPublishReceipt> PublishAndWaitArray(
+        EventTypeDispatch dispatch,
+        IEvent @event,
+        Guid messageId,
+        object?[] handlers,
+        CancellationToken handlerToken,
+        CancellationToken cancellationToken)
+    {
+        var nonNullCount = 0;
+        for (var i = 0; i < handlers.Length; i++)
+        {
+            if (handlers[i] is not null)
             {
-                firstDelivery = delivery;
+                nonNullCount++;
+            }
+        }
+
+        if (nonNullCount == 0)
+        {
+            return Task.FromResult(new EventPublishReceipt(messageId, []));
+        }
+
+        var receipts = new EventHandlerReceipt[nonNullCount];
+        BatchReceiptState? batch = null;
+        var slot = 0;
+
+        for (var i = 0; i < handlers.Length; i++)
+        {
+            var handler = handlers[i];
+            if (handler is null) continue;
+
+            var handlerType = handler.GetType();
+            if (TryAcquireInlineSlot())
+            {
+                var previousScope = IdempotencyCommitScope.SuspendAmbient();
+                ValueTask<ProcessingResult> processTask;
+                Exception? syncException = null;
+                try
+                {
+                    var pipeline = dispatch.CachedPipeline ?? _pipelineBuilder.Build(dispatch.CoreProcessor);
+                    var context = new ProcessingContext
+                    {
+                        Component = "EventBus",
+                        Handler = handler,
+                        HandlerType = dispatch.HandlerType,
+                        Metadata = dispatch.GetMetadata(handlerType)
+                    };
+                    processTask = pipeline.ProcessAsync(@event, context, handlerToken);
+                }
+                catch (Exception ex)
+                {
+                    syncException = ex;
+                    processTask = default;
+                }
+                finally
+                {
+                    IdempotencyCommitScope.RestoreAmbient(previousScope);
+                }
+
+                if (syncException is not null)
+                {
+                    var receipt = HandleInlineFailure(dispatch, handlerType, syncException);
+                    if (batch is not null)
+                    {
+                        batch.CompleteSlot(slot, receipt);
+                    }
+                    else
+                    {
+                        receipts[slot] = receipt;
+                    }
+                }
+                else if (processTask.IsCompletedSuccessfully)
+                {
+                    var receipt = FinishInlineWithPipeline(dispatch, handlerType, processTask.Result);
+                    if (batch is not null)
+                    {
+                        batch.CompleteSlot(slot, receipt);
+                    }
+                    else
+                    {
+                        receipts[slot] = receipt;
+                    }
+                }
+                else
+                {
+                    batch ??= new BatchReceiptState(messageId, receipts, nonNullCount - slot + 1);
+                    _ = CompleteInlineAsync(batch, slot, dispatch, handlerType, processTask);
+                }
             }
             else
             {
-                deliveries ??= [firstDelivery!];
-                deliveries.Add(delivery);
+                batch ??= new BatchReceiptState(messageId, receipts, nonNullCount - slot + 1);
+                var envelope = RentEnvelope();
+                envelope.Initialize(@event, handler, dispatch, handlerToken);
+                envelope.BatchReceipt = batch;
+                envelope.BatchIndex = slot;
+
+                if (!TryAdmitSync(envelope))
+                {
+                    _ = AdmitBatchSlotAsync(envelope, batch, slot, handlerType);
+                }
             }
 
-            handlerCount++;
-        }
-
-        if (handlerCount == 0)
-        {
-            return new EventPublishReceipt(messageId, []);
+            slot++;
         }
 
         Interlocked.Increment(ref _publishedCount);
-        Interlocked.Exchange(ref _registeredHandlers, handlerCount);
+        Interlocked.Exchange(ref _registeredHandlers, nonNullCount);
 
-        if (deliveries is null)
+        if (batch is null)
         {
-            var outcome = await firstDelivery!.WaitAsync(cancellationToken).ConfigureAwait(false);
-            return new EventPublishReceipt(messageId, [outcome]);
+            return Task.FromResult(new EventPublishReceipt(messageId, receipts, takeOwnership: true));
         }
 
-        var outcomes = await Task.WhenAll(deliveries).WaitAsync(cancellationToken).ConfigureAwait(false);
-        return new EventPublishReceipt(messageId, outcomes);
+        batch.MarkAllScheduled();
+        return cancellationToken.CanBeCanceled
+            ? batch.Task.WaitAsync(cancellationToken)
+            : batch.Task;
     }
 
-    private async Task<EventHandlerReceipt> PublishTrackedHandlerAsync(EventEnvelope envelope, Type handlerType,
-        TaskCompletionSource<ProcessingResult> completion)
+    private EventHandlerReceipt FinishInlineWithPipeline(EventTypeDispatch dispatch, Type handlerType, ProcessingResult result)
+    {
+        try
+        {
+            if (!result.Success && result.Exception != null)
+            {
+                Interlocked.Increment(ref _failedCount);
+
+                _logger.LogError(result.Exception,
+                    "Failed to process event {EventType} with handler {HandlerType}: {Message}",
+                    dispatch.EventType.Name,
+                    handlerType.Name,
+                    result.Message);
+            }
+
+            return CreateReceipt(handlerType, result);
+        }
+        finally
+        {
+            ReleaseInlineSlot();
+        }
+    }
+
+    private EventHandlerReceipt HandleInlineFailure(EventTypeDispatch dispatch, Type handlerType, Exception exception)
+    {
+        try
+        {
+            Interlocked.Increment(ref _failedCount);
+
+            if (exception is not OperationCanceledException)
+            {
+                FaultBus(exception);
+            }
+
+            _logger.LogError(exception,
+                "Failed to process event {EventType} with handler {HandlerType}: {Message}",
+                dispatch.EventType.Name,
+                handlerType.Name,
+                exception.Message);
+
+            return CreateReceipt(handlerType, ProcessingResult.Failed(exception));
+        }
+        finally
+        {
+            ReleaseInlineSlot();
+        }
+    }
+
+    private async Task CompleteInlineAsync(
+        BatchReceiptState batch,
+        int slot,
+        EventTypeDispatch dispatch,
+        Type handlerType,
+        ValueTask<ProcessingResult> processTask)
+    {
+        ProcessingResult result;
+        try
+        {
+            result = await processTask.ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            var failureReceipt = HandleInlineFailure(dispatch, handlerType, ex);
+            batch.CompleteSlot(slot, failureReceipt);
+            return;
+        }
+
+        var receipt = FinishInlineWithPipeline(dispatch, handlerType, result);
+        batch.CompleteSlot(slot, receipt);
+    }
+
+    private async Task AdmitBatchSlotAsync(EventEnvelope envelope, BatchReceiptState batch, int slot, Type handlerType)
     {
         bool accepted;
         try
         {
-            accepted = TryAdmitSync(envelope) || await TryAdmitAsync(envelope, CancellationToken.None).ConfigureAwait(false);
+            accepted = await TryAdmitAsync(envelope, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             ReturnEnvelope(envelope);
-            return new EventHandlerReceipt(handlerType, EventHandlerStatus.Rejected, ProcessingResult.Failed(ex));
+            batch.CompleteSlot(slot, new EventHandlerReceipt(handlerType, EventHandlerStatus.Rejected, ProcessingResult.Failed(ex)));
+            return;
         }
 
         if (!accepted)
         {
             ReturnEnvelope(envelope);
-            return new EventHandlerReceipt(handlerType, EventHandlerStatus.Rejected);
+            batch.CompleteSlot(slot, new EventHandlerReceipt(handlerType, EventHandlerStatus.Rejected));
+        }
+    }
+
+    private bool TryAcquireInlineSlot()
+    {
+        if (IsClosed() || _channel.Reader.TryPeek(out _))
+        {
+            return false;
         }
 
-        var result = await completion.Task.ConfigureAwait(false);
-        return CreateReceipt(handlerType, result);
+        if (!TryAcquireCapacity())
+        {
+            return false;
+        }
+
+        if (!TryAcquireConcurrencyBudget())
+        {
+            ReleaseCapacity();
+            return false;
+        }
+
+        if (!TryEnterWriteGate())
+        {
+            Interlocked.Decrement(ref _concurrencyBudget);
+            ReleaseCapacity();
+            return false;
+        }
+
+        Interlocked.Increment(ref _runningWorkers);
+        ExitWriteGate();
+        return true;
+    }
+
+    private void ReleaseInlineSlot()
+    {
+        Interlocked.Decrement(ref _concurrencyBudget);
+        ReleaseCapacity();
+        if (_channel.Reader.TryPeek(out _))
+        {
+            EnsureWorkerAvailable();
+        }
+
+        if (Interlocked.Decrement(ref _runningWorkers) == 0 &&
+            Interlocked.CompareExchange(ref _writerState, 0, 0) == ClosedBit)
+        {
+            _workersDrained.TrySetResult(true);
+        }
+    }
+
+    private bool TryAcquireConcurrencyBudget()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _concurrencyBudget);
+            if (current >= _maxDegreeOfParallelism)
+            {
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref _concurrencyBudget, current + 1, current) == current)
+            {
+                return true;
+            }
+        }
     }
 
     private static EventHandlerReceipt CreateReceipt(Type handlerType, ProcessingResult result)
@@ -726,6 +927,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         try
         {
             _channel.Writer.TryWrite(envelope);
+            Interlocked.MemoryBarrier();
             EnsureWorkerAvailable();
             return true;
         }
@@ -757,6 +959,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         try
         {
             _channel.Writer.TryWrite(envelope);
+            Interlocked.MemoryBarrier();
             EnsureWorkerAvailable();
             return true;
         }
@@ -768,7 +971,9 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
     private void EnsureWorkerAvailable()
     {
-        if (Volatile.Read(ref _startedWorkers) >= _maxDegreeOfParallelism || Volatile.Read(ref _idleWorkers) > 0)
+        if (Volatile.Read(ref _concurrencyBudget) >= _maxDegreeOfParallelism ||
+            Volatile.Read(ref _startedWorkers) >= _maxDegreeOfParallelism ||
+            Volatile.Read(ref _idleWorkers) > 0)
         {
             return;
         }
@@ -783,6 +988,17 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             var started = Volatile.Read(ref _startedWorkers);
             if (started >= _maxDegreeOfParallelism || Volatile.Read(ref _idleWorkers) > 0)
             {
+                return;
+            }
+
+            if (!TryAcquireConcurrencyBudget())
+            {
+                return;
+            }
+
+            if (Volatile.Read(ref _startedWorkers) >= _maxDegreeOfParallelism || Volatile.Read(ref _idleWorkers) > 0)
+            {
+                Interlocked.Decrement(ref _concurrencyBudget);
                 return;
             }
 
@@ -816,6 +1032,8 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
                 return;
             }
+
+            Interlocked.Decrement(ref _concurrencyBudget);
         }
     }
 
@@ -875,6 +1093,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
         finally
         {
+            Interlocked.Decrement(ref _concurrencyBudget);
             if (Interlocked.Decrement(ref _runningWorkers) == 0 &&
                 Interlocked.CompareExchange(ref _writerState, 0, 0) == ClosedBit)
             {
@@ -1025,6 +1244,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             }
 
             envelope.Completion?.TrySetResult(result);
+            envelope.BatchReceipt?.CompleteSlot(envelope.BatchIndex, CreateReceipt(envelope.Handler.GetType(), result));
         }
         finally
         {
@@ -1037,12 +1257,14 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     {
         try
         {
-            envelope.Completion?.TrySetResult(new ProcessingResult
+            var abortedResult = new ProcessingResult
             {
                 Success = false,
                 Exception = fault,
                 Data = AbortedSentinel
-            });
+            };
+            envelope.Completion?.TrySetResult(abortedResult);
+            envelope.BatchReceipt?.CompleteSlot(envelope.BatchIndex, CreateReceipt(envelope.Handler.GetType(), abortedResult));
         }
         finally
         {
@@ -1085,7 +1307,9 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         {
             Interlocked.Increment(ref _failedCount);
 
-            envelope.Completion?.TrySetResult(ProcessingResult.Failed(exception));
+            var failedResult = ProcessingResult.Failed(exception);
+            envelope.Completion?.TrySetResult(failedResult);
+            envelope.BatchReceipt?.CompleteSlot(envelope.BatchIndex, CreateReceipt(envelope.Handler.GetType(), failedResult));
             if (exception is not OperationCanceledException)
             {
                 FaultBus(exception);
@@ -1248,6 +1472,38 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
     }
 
+    private sealed class BatchReceiptState : TaskCompletionSource<EventPublishReceipt>
+    {
+        private readonly Guid _messageId;
+        private readonly EventHandlerReceipt[] _receipts;
+        private int _remaining;
+
+        public BatchReceiptState(Guid messageId, EventHandlerReceipt[] receipts, int initialRemaining)
+            : base(TaskCreationOptions.RunContinuationsAsynchronously)
+        {
+            _messageId = messageId;
+            _receipts = receipts;
+            _remaining = initialRemaining;
+        }
+
+        public void CompleteSlot(int index, EventHandlerReceipt receipt)
+        {
+            _receipts[index] = receipt;
+            if (Interlocked.Decrement(ref _remaining) == 0)
+            {
+                TrySetResult(new EventPublishReceipt(_messageId, _receipts, takeOwnership: true));
+            }
+        }
+
+        public void MarkAllScheduled()
+        {
+            if (Interlocked.Decrement(ref _remaining) == 0)
+            {
+                TrySetResult(new EventPublishReceipt(_messageId, _receipts, takeOwnership: true));
+            }
+        }
+    }
+
     /// <summary>
     /// Poolable envelope for event processing.
     /// </summary>
@@ -1258,6 +1514,8 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         public EventTypeDispatch Dispatch { get; private set; } = null!;
         public CancellationToken CancellationToken { get; private set; }
         public TaskCompletionSource<ProcessingResult>? Completion { get; set; }
+        public BatchReceiptState? BatchReceipt { get; set; }
+        public int BatchIndex { get; set; }
 
         public void Initialize(IEvent @event, object handler, EventTypeDispatch dispatch, CancellationToken cancellationToken)
         {
@@ -1274,6 +1532,8 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             Dispatch = null!;
             CancellationToken = default;
             Completion = null;
+            BatchReceipt = null;
+            BatchIndex = 0;
         }
     }
 
