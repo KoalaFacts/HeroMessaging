@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
@@ -117,10 +116,16 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         });
     }
 
+    private volatile bool _isRunning = true;
+
     /// <summary>
     /// Gets or sets is running.
     /// </summary>
-    public bool IsRunning { get; private set; } = true;
+    public bool IsRunning
+    {
+        get => _isRunning;
+        private set => _isRunning = value;
+    }
 
     private void ConfigurePipeline()
     {
@@ -580,6 +585,14 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
     }
 
+    private void PruneCompletedWaiters()
+    {
+        while (_waiters.TryPeek(out var head) && head.Task.IsCompleted)
+        {
+            _waiters.TryDequeue(out _);
+        }
+    }
+
     private async ValueTask<bool> AcquireCapacityAsync(CancellationToken cancellationToken)
     {
         while (true)
@@ -602,6 +615,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                 if (IsClosed())
                 {
                     waiter.TrySetResult(false);
+                    PruneCompletedWaiters();
                     return false;
                 }
 
@@ -611,6 +625,10 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                     if (!waiter.TrySetResult(false))
                     {
                         WakeOneWaiter();
+                    }
+                    else
+                    {
+                        PruneCompletedWaiters();
                     }
 
                     return true;
@@ -636,6 +654,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                     }
                     catch (OperationCanceledException)
                     {
+                        PruneCompletedWaiters();
                         throw new OperationCanceledException(cancellationToken);
                     }
                 }
@@ -1034,17 +1053,17 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         {
             Interlocked.Increment(ref _failedCount);
 
-            _logger.LogError(exception,
-                "Failed to process event {EventType} with handler {HandlerType}: {Message}",
-                envelope.Dispatch.EventType.Name,
-                envelope.Handler.GetType().Name,
-                exception.Message);
-
             envelope.Completion?.TrySetResult(ProcessingResult.Failed(exception));
             if (exception is not OperationCanceledException)
             {
                 FaultBus(exception);
             }
+
+            _logger.LogError(exception,
+                "Failed to process event {EventType} with handler {HandlerType}: {Message}",
+                envelope.Dispatch.EventType.Name,
+                envelope.Handler.GetType().Name,
+                exception.Message);
         }
         finally
         {
@@ -1183,9 +1202,12 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
 
         private ImmutableDictionary<string, object> CreateMetadata(Type handlerConcreteType)
-            => ImmutableDictionary<string, object>.Empty
-                .Add("EventType", EventType.Name)
-                .Add("HandlerType", handlerConcreteType.Name);
+            => CreateMetadataCore(EventType.Name, handlerConcreteType.Name);
+
+        private static ImmutableDictionary<string, object> CreateMetadataCore(string eventTypeName, string handlerTypeName)
+            => ImmutableDictionary.Create<string, object>()
+                .Add("EventType", eventTypeName)
+                .Add("HandlerType", handlerTypeName);
 
         private sealed class SingleHandlerCache(Type handlerType, ImmutableDictionary<string, object> metadata)
         {
