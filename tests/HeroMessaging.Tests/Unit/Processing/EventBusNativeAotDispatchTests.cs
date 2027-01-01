@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Handlers;
 using HeroMessaging.Abstractions.Idempotency;
@@ -77,17 +78,17 @@ public sealed class EventBusNativeAotDispatchTests
 
     private sealed class RecordingIdempotencyStore(IIdempotencyStore inner) : IIdempotencyStore
     {
-        public List<string> StoredKeys { get; } = [];
+        public ConcurrentQueue<string> StoredKeys { get; } = new();
         public ValueTask<IdempotencyResponse?> GetAsync(string idempotencyKey, CancellationToken cancellationToken = default) =>
             inner.GetAsync(idempotencyKey, cancellationToken);
         public ValueTask StoreSuccessAsync(string idempotencyKey, object? result, TimeSpan ttl, CancellationToken cancellationToken = default)
         {
-            StoredKeys.Add(idempotencyKey);
+            StoredKeys.Enqueue(idempotencyKey);
             return inner.StoreSuccessAsync(idempotencyKey, result, ttl, cancellationToken);
         }
         public ValueTask StoreFailureAsync(string idempotencyKey, Exception exception, TimeSpan ttl, CancellationToken cancellationToken = default)
         {
-            StoredKeys.Add(idempotencyKey);
+            StoredKeys.Enqueue(idempotencyKey);
             return inner.StoreFailureAsync(idempotencyKey, exception, ttl, cancellationToken);
         }
         public ValueTask<bool> ExistsAsync(string idempotencyKey, CancellationToken cancellationToken = default) =>
