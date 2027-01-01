@@ -20,8 +20,32 @@ public sealed class EventPublishReceipt
         }
 #endif
         MessageId = messageId;
-        Handlers = Array.AsReadOnly(handlers.ToArray());
-        Success = Handlers.All(handler => handler.Status == EventHandlerStatus.Succeeded);
+        var snapshot = handlers is EventHandlerReceipt[] array
+            ? (array.Length == 0 ? [] : (EventHandlerReceipt[])array.Clone())
+            : [.. handlers];
+        Handlers = Array.AsReadOnly(snapshot);
+        Success = ComputeSuccess(snapshot);
+    }
+
+    internal EventPublishReceipt(Guid messageId, EventHandlerReceipt[] ownedSnapshot, bool takeOwnership)
+    {
+        _ = takeOwnership;
+        MessageId = messageId;
+        Handlers = Array.AsReadOnly(ownedSnapshot);
+        Success = ComputeSuccess(ownedSnapshot);
+    }
+
+    private static bool ComputeSuccess(EventHandlerReceipt[] snapshot)
+    {
+        for (var i = 0; i < snapshot.Length; i++)
+        {
+            if (snapshot[i].Status != EventHandlerStatus.Succeeded)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Gets the event identifier captured before publication.</summary>

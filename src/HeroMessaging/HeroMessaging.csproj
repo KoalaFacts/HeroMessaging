@@ -27,11 +27,4 @@
 		<ProjectReference Include="..\HeroMessaging.RingBuffer\HeroMessaging.RingBuffer.csproj" />
 	</ItemGroup>
 
-	<ItemGroup>
-		<!-- Exclude SpanMessageValidator - requires C# 13 ref struct interfaces not yet available -->
-		<Compile Remove="Validation\SpanMessageValidator.cs" />
-		<None Include="Validation\SpanMessageValidator.cs" />
-		<Compile Include="..\Shared\PooledByteBufferWriter.cs" Link="Utilities\PooledByteBufferWriter.cs" />
-	</ItemGroup>
-
 </Project>
