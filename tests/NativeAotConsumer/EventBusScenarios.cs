@@ -20,7 +20,7 @@ internal static class EventBusScenarios
             .AddSingleton<IEventHandler<ProbeEvent>>(new SecondProbeHandler(secondState))
             .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }))
         {
-            await using var bus = new EventBus(provider);
+            await using var bus = new EventBus(provider, logger: null, options: null);
             var message = new ProbeEvent { Value = 7 };
             var receipt = await bus.PublishAndWaitAsync(message).WaitAsync(TimeSpan.FromSeconds(5));
             Require(receipt.Success && receipt.Handlers.Count == 2, "multi-handler receipt succeeded");
@@ -33,7 +33,7 @@ internal static class EventBusScenarios
             .AddSingleton(TimeProvider.System)
             .BuildServiceProvider())
         {
-            await using var bus = new EventBus(provider);
+            await using var bus = new EventBus(provider, logger: null, options: null);
             await bus.PublishAsync(new UnhandledProbeEvent()).WaitAsync(TimeSpan.FromSeconds(5));
             var receipt = await bus.PublishAndWaitAsync(new UnhandledProbeEvent()).WaitAsync(TimeSpan.FromSeconds(5));
             Require(receipt.Success && receipt.Handlers.Count == 0, "unhandled event receipt empty");
@@ -47,7 +47,7 @@ internal static class EventBusScenarios
             .AddSingleton<IEventHandler<ProbeEvent>>(new SecondProbeHandler(healthyState))
             .BuildServiceProvider())
         {
-            await using var bus = new EventBus(provider);
+            await using var bus = new EventBus(provider, logger: null, options: null);
             var receipt = await bus.PublishAndWaitAsync(new ProbeEvent { Value = 13 }).WaitAsync(TimeSpan.FromSeconds(5));
             Require(!receipt.Success && receipt.Handlers.Count == 2, "partial failure receipt");
             Require(healthyState.Calls == 1 && bus.GetMetrics().FailedCount == 1, "failure isolated and counted");
@@ -62,7 +62,7 @@ internal static class EventBusScenarios
         {
             await using (var scope = provider.CreateAsyncScope())
             {
-                await using var bus = new EventBus(scope.ServiceProvider);
+                await using var bus = new EventBus(scope.ServiceProvider, logger: null, options: null);
                 var r1 = await bus.PublishAndWaitAsync(new ProbeEvent { Value = 1 }).WaitAsync(TimeSpan.FromSeconds(5));
                 var r2 = await bus.PublishAndWaitAsync(new ProbeEvent { Value = 2 }).WaitAsync(TimeSpan.FromSeconds(5));
                 Require(r1.Success && r2.Success && scopeState.Calls == 2 && scopeState.Disposals == 0, "scoped event handler reused");
@@ -78,7 +78,7 @@ internal static class EventBusScenarios
             .AddSingleton<IIdempotencyPolicy>(new DefaultIdempotencyPolicy())
             .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }))
         {
-            await using var bus = new EventBus(provider);
+            await using var bus = new EventBus(provider, logger: null, options: null);
             var evt = new ProbeEvent { Value = 99 };
             var first = await bus.PublishAndWaitAsync(evt).WaitAsync(TimeSpan.FromSeconds(5));
             var second = await bus.PublishAndWaitAsync(evt).WaitAsync(TimeSpan.FromSeconds(5));
@@ -88,7 +88,7 @@ internal static class EventBusScenarios
         // 6. Custom non-keyed provider fails explicitly on NativeAOT
         using (var provider = BaseServices(new ProbeState()).BuildServiceProvider())
         {
-            await using var bus = new EventBus(new PlainProvider(provider));
+            await using var bus = new EventBus(new PlainProvider(provider), logger: null, options: null);
             Exception? captured = null;
             try
             {

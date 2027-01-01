@@ -56,12 +56,24 @@ public class HandlerRegistrationGenerator : IIncrementalGenerator
         return false;
     }
 
+    private static bool IsAccessibleToGeneratedExtension(INamedTypeSymbol symbol)
+    {
+        for (var current = symbol; current is not null; current = current.ContainingType)
+        {
+            if (current.IsFileLocal) return false;
+
+            if (current.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal))
+                return false;
+        }
+        return true;
+    }
+
     private static HandlerInfo? GetHandlerInfo(GeneratorSyntaxContext context)
     {
         var classDecl = (ClassDeclarationSyntax)context.Node;
         var symbol = context.SemanticModel.GetDeclaredSymbol(classDecl);
 
-        if (symbol is null || symbol.IsAbstract || symbol.TypeParameters.Length > 0 || HasOpenGenericContainingType(symbol)) return null;
+        if (symbol is null || symbol.IsAbstract || symbol.TypeParameters.Length > 0 || HasOpenGenericContainingType(symbol) || !IsAccessibleToGeneratedExtension(symbol)) return null;
 
         // Check if implements any handler interface
         var handlerInterfaces = symbol.AllInterfaces

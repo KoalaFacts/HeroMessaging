@@ -312,6 +312,55 @@ public class GeneratorBehaviorTests
         }
 
         [Fact]
+        public void SkipsPrivateNestedHandlerClasses()
+        {
+            var generated = Generate(new HandlerRegistrationGenerator(), """
+                using System.Threading;
+                using System.Threading.Tasks;
+                namespace HeroMessaging.Abstractions.Handlers
+                {
+                    public interface IEventHandler<TEvent>
+                    {
+                        Task HandleAsync(TEvent @event, CancellationToken cancellationToken = default);
+                    }
+                }
+                namespace Sample
+                {
+                    public sealed class ProbeEvent { }
+                    internal static class Container
+                    {
+                        private sealed class PrivateNestedHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                        {
+                            public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        }
+
+                        internal sealed class InternalNestedHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                        {
+                            public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                        }
+
+                        private sealed class PrivateOuter
+                        {
+                            public sealed class PublicInsidePrivateHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                            {
+                                public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                            }
+                        }
+                    }
+                    public sealed class TopLevelEventHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<ProbeEvent>
+                    {
+                        public Task HandleAsync(ProbeEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+                }
+                """);
+
+            Assert.Contains("TopLevelEventHandler", generated);
+            Assert.Contains("InternalNestedHandler", generated);
+            Assert.DoesNotContain("PrivateNestedHandler", generated);
+            Assert.DoesNotContain("PublicInsidePrivateHandler", generated);
+        }
+
+        [Fact]
         public void CommandRegistration_GeneratesKeyedDispatchWhenKeyedDiAvailable()
         {
             var generated = Generate(new HandlerRegistrationGenerator(), """
