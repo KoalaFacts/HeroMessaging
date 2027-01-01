@@ -88,9 +88,8 @@ public class ProtobufMessageSerializer(
     private static RuntimeTypeModel CreateDefaultTypeModel()
     {
         var model = RuntimeTypeModel.Create();
-        // Add DateTimeOffset surrogate support
-        model.Add(typeof(DateTimeOffset), false)
-            .SetSurrogate(typeof(DateTimeOffsetSurrogate));
+        // Add AOT-compatible DateTimeOffset serializer preserving the legacy surrogate wire format
+        model.Add(typeof(DateTimeOffset), false).SerializerType = typeof(DateTimeOffsetSerializer);
         return model;
     }
     /// <summary>
@@ -295,9 +294,8 @@ public class TypedProtobufMessageSerializer(
     private static RuntimeTypeModel CreateDefaultTypeModel()
     {
         var model = RuntimeTypeModel.Create();
-        // Add DateTimeOffset surrogate support
-        model.Add(typeof(DateTimeOffset), false)
-            .SetSurrogate(typeof(DateTimeOffsetSurrogate));
+        // Add AOT-compatible DateTimeOffset serializer preserving the legacy surrogate wire format
+        model.Add(typeof(DateTimeOffset), false).SerializerType = typeof(DateTimeOffsetSerializer);
         return model;
     }
     /// <summary>

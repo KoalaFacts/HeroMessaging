@@ -49,6 +49,12 @@ public static class HeroMessagingInstrumentation
         "heromessaging_queue_operations",
         description: "Queue operations counter");
 
+    static HeroMessagingInstrumentation()
+    {
+        HeroMessaging.Abstractions.Observability.OpenTelemetryPipelineHook.Register(
+            static (inner, timeProvider) => new OpenTelemetryDecorator(inner, timeProvider));
+    }
+
     /// <summary>
     /// Start a new activity for sending a message
     /// </summary>

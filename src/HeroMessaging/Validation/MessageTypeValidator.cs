@@ -1,6 +1,7 @@
 using HeroMessaging.Abstractions.Commands;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Messages;
+using HeroMessaging.Abstractions.Queries;
 using HeroMessaging.Abstractions.Validation;
 using HeroMessaging.Utilities;
 
@@ -29,26 +30,43 @@ public class MessageTypeValidator : IMessageValidator
     public ValueTask<ValidationResult> ValidateAsync(IMessage message, CancellationToken cancellationToken = default)
     {
         var messageType = message.GetType();
-        var interfaces = messageType.GetInterfaces();
+        var isValid = false;
 
-        bool isValid = _allowedTypes.Any(allowedType =>
+        foreach (var allowedType in _allowedTypes)
         {
-            // Check direct assignment
-            if (allowedType.IsAssignableFrom(messageType))
-                return true;
-
-            // Check implemented interfaces
-            if (interfaces.Any(i => allowedType.IsAssignableFrom(i)))
-                return true;
-
-            // Special check for generic IQuery<T>
-            if (allowedType.IsGenericTypeDefinition)
+            if (!allowedType.IsGenericTypeDefinition)
             {
-                return interfaces.Any(i => i.IsGenericType && i.GetGenericTypeDefinition() == allowedType);
+                if (allowedType.IsAssignableFrom(messageType))
+                {
+                    isValid = true;
+                    break;
+                }
             }
-
-            return false;
-        });
+            else if (allowedType == typeof(IQuery<>))
+            {
+                if (message is IQuery)
+                {
+                    isValid = true;
+                    break;
+                }
+            }
+            else if (allowedType == typeof(ICommand<>))
+            {
+                if (message is ICommand and IResponseMessage)
+                {
+                    isValid = true;
+                    break;
+                }
+            }
+            else if (allowedType == typeof(IMessage<>))
+            {
+                if (message is IResponseMessage)
+                {
+                    isValid = true;
+                    break;
+                }
+            }
+        }
 
         if (!isValid)
         {

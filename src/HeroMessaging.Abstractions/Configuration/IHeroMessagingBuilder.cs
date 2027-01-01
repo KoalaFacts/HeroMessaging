@@ -98,12 +98,18 @@ public interface IHeroMessagingBuilder
     /// Scans an assembly for message handlers and registers them.
     /// </summary>
     /// <param name="assembly">The assembly to scan</param>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     IHeroMessagingBuilder ScanAssembly(Assembly assembly);
 
     /// <summary>
     /// Scans multiple assemblies for message handlers and registers them.
     /// </summary>
     /// <param name="assemblies">The assemblies to scan</param>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     IHeroMessagingBuilder ScanAssemblies(params IEnumerable<Assembly> assemblies);
 
     /// <summary>

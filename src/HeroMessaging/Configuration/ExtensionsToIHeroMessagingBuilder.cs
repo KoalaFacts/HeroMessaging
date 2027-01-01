@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Plugins;
 using HeroMessaging.Abstractions.Serialization;
 using HeroMessaging.Abstractions.Storage;
@@ -16,6 +19,9 @@ public static class ExtensionsToIHeroMessagingBuilder
     /// <summary>
     /// Automatically discover and register all plugins in the current AppDomain
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     public static IHeroMessagingBuilder AddPluginsFromDiscovery(this IHeroMessagingBuilder builder)
     {
         var services = builder.Build();

@@ -48,6 +48,7 @@ public class OpenTelemetryIntegrationTests : IDisposable
         // Set up DI container with OpenTelemetry
         var services = new ServiceCollection();
         services.AddSingleton(TimeProvider.System);
+        services.AddHeroMessaging().AddOpenTelemetryInstrumentation();
 
         services.AddOpenTelemetry()
             .WithTracing(tracing => tracing

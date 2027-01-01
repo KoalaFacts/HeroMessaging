@@ -35,9 +35,16 @@ public interface IMessage
 }
 
 /// <summary>
+/// Non-generic marker interface for messages that expect a response.
+/// </summary>
+public interface IResponseMessage : IMessage
+{
+}
+
+/// <summary>
 /// Message that expects a response
 /// </summary>
 /// <typeparam name="TResponse">Type of the expected response</typeparam>
-public interface IMessage<TResponse> : IMessage
+public interface IMessage<TResponse> : IResponseMessage
 {
 }

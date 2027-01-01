@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions.Plugins;
 using Microsoft.Extensions.DependencyInjection;
@@ -35,6 +38,9 @@ public class PluginDiscoveryService
     /// Executes discover and register plugins async.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     public async Task DiscoverAndRegisterPluginsAsync()
     {
         try

@@ -249,26 +249,22 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
     }
 
     /// <summary>
-    /// Add OpenTelemetry instrumentation to the pipeline
+    /// Add OpenTelemetry instrumentation to the pipeline using <see cref="Abstractions.Observability.IOpenTelemetryPipelineDecoratorFactory"/>
+    /// (registered by <c>AddOpenTelemetryInstrumentation()</c>) or <see cref="Abstractions.Observability.OpenTelemetryPipelineHook"/> without reflection.
     /// </summary>
     public MessageProcessingPipelineBuilder UseOpenTelemetry()
     {
         _decorators.Add(processor =>
         {
-            // Check if OpenTelemetry decorator type is available
-            var openTelemetryDecoratorType = Type.GetType(
-                "HeroMessaging.Observability.OpenTelemetry.OpenTelemetryDecorator, HeroMessaging.Observability.OpenTelemetry");
-
-            if (openTelemetryDecoratorType == null)
+            var timeProvider = _serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+            if (_serviceProvider.GetService<Abstractions.Observability.IOpenTelemetryPipelineDecoratorFactory>() is { } factory)
             {
-                // OpenTelemetry package not available, skip this decorator
-                return processor;
+                return factory.Create(processor, timeProvider);
             }
 
-            // Create instance using reflection
-            var timeProvider = _serviceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
-            var decorator = Activator.CreateInstance(openTelemetryDecoratorType, processor, timeProvider);
-            return (IMessageProcessor)(decorator ?? processor);
+            return Abstractions.Observability.OpenTelemetryPipelineHook.TryWrap(processor, timeProvider, out var wrapped)
+                ? wrapped
+                : processor;
         });
         return this;
     }

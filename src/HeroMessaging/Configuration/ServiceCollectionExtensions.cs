@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Configuration;
@@ -44,6 +47,9 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     /// <summary>
     /// Adds HeroMessaging with minimal configuration for development
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     public static IServiceCollection AddHeroMessagingDevelopment(
         this IServiceCollection services,
         params IEnumerable<Assembly> assemblies)
@@ -60,6 +66,9 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     /// <summary>
     /// Adds HeroMessaging with production configuration
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     public static IServiceCollection AddHeroMessagingProduction(
         this IServiceCollection services,
         string connectionString,
@@ -75,6 +84,9 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     /// <summary>
     /// Adds HeroMessaging with microservice configuration
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     public static IServiceCollection AddHeroMessagingMicroservice(
         this IServiceCollection services,
         string connectionString,
@@ -90,6 +102,9 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     /// <summary>
     /// Adds HeroMessaging with custom configuration
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     public static IServiceCollection AddHeroMessagingCustom(
         this IServiceCollection services,
         Action<IHeroMessagingBuilder> configure,
@@ -127,6 +142,9 @@ public static class ExtensionsToIHostBuilderForHeroMessaging
     /// <summary>
     /// Configures HeroMessaging for development
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     public static IHostBuilder UseHeroMessagingDevelopment(
         this IHostBuilder hostBuilder,
         params IEnumerable<Assembly> assemblies)
@@ -140,6 +158,9 @@ public static class ExtensionsToIHostBuilderForHeroMessaging
     /// <summary>
     /// Configures HeroMessaging for production
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     public static IHostBuilder UseHeroMessagingProduction(
         this IHostBuilder hostBuilder,
         string connectionString,

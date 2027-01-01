@@ -44,12 +44,12 @@ public sealed class DefaultMessageDeliveryHandler : IMessageDeliveryHandler
             var messageType = message.GetType();
 
             // Check if it's a command
-            if (IsCommand(messageType))
+            if (message is Abstractions.Commands.ICommand)
             {
                 await DeliverCommandAsync(message, cancellationToken);
             }
             // Check if it's a query
-            else if (IsQuery(messageType))
+            else if (message is Abstractions.Queries.IQuery)
             {
                 _logger.LogWarning(
                     "Cannot deliver scheduled query {MessageId} - queries require synchronous responses",
@@ -92,13 +92,8 @@ public sealed class DefaultMessageDeliveryHandler : IMessageDeliveryHandler
 
     private async Task DeliverCommandAsync(Abstractions.Messages.IMessage message, CancellationToken cancellationToken)
     {
-        var commandType = message.GetType();
-
         // Check if command has a response type
-        var commandInterface = commandType.GetInterfaces()
-            .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(Abstractions.Commands.ICommand<>));
-
-        if (commandInterface != null)
+        if (message is Abstractions.Messages.IResponseMessage)
         {
             _logger.LogWarning(
                 "Cannot deliver scheduled command {MessageId} with response type - commands with responses require synchronous handling",
@@ -130,18 +125,5 @@ public sealed class DefaultMessageDeliveryHandler : IMessageDeliveryHandler
             // Default: enqueue to a default scheduled messages queue
             await _messaging.EnqueueAsync(message, "scheduled-messages", cancellationToken: cancellationToken);
         }
-    }
-
-    private static bool IsCommand(Type messageType)
-    {
-        return messageType.GetInterfaces().Any(i =>
-            i == typeof(Abstractions.Commands.ICommand) ||
-            (i.IsGenericType && i.GetGenericTypeDefinition() == typeof(Abstractions.Commands.ICommand<>)));
-    }
-
-    private static bool IsQuery(Type messageType)
-    {
-        return messageType.GetInterfaces().Any(i =>
-            i.IsGenericType && i.GetGenericTypeDefinition() == typeof(Abstractions.Queries.IQuery<>));
     }
 }
