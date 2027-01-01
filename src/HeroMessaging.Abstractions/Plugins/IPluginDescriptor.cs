@@ -1,3 +1,7 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
+
 namespace HeroMessaging.Abstractions.Plugins;
 
 /// <summary>
@@ -33,6 +37,9 @@ public interface IPluginDescriptor
     /// <summary>
     /// Type that implements the plugin
     /// </summary>
+#if NET6_0_OR_GREATER
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.Interfaces | DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.PublicProperties)]
+#endif
     Type PluginType { get; }
 
     /// <summary>

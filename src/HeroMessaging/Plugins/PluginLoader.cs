@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Plugins;
 using Microsoft.Extensions.Logging;
 
@@ -21,6 +24,9 @@ public class PluginLoader : IPluginLoader
     /// Executes load async.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Dynamic plugin instantiation may construct default value-type constructor arguments via reflection. Register plugins explicitly in DI for NativeAOT.")]
+#endif
     public async Task<IMessagingPlugin> LoadAsync(
         IPluginDescriptor descriptor,
         IServiceProvider serviceProvider,
@@ -32,6 +38,9 @@ public class PluginLoader : IPluginLoader
     /// Executes load async.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Dynamic plugin instantiation may construct default value-type constructor arguments via reflection. Register plugins explicitly in DI for NativeAOT.")]
+#endif
     public async Task<IMessagingPlugin> LoadAsync(
         IPluginDescriptor descriptor,
         IServiceProvider serviceProvider,
@@ -170,6 +179,9 @@ public class PluginLoader : IPluginLoader
         return Task.FromResult(result);
     }
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Dynamic plugin instantiation may construct default value-type constructor arguments via reflection. Register plugins explicitly in DI for NativeAOT.")]
+#endif
     private IMessagingPlugin CreateInstance(IPluginDescriptor descriptor, IServiceProvider serviceProvider)
     {
         // Try to create using DI first

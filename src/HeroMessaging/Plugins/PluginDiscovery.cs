@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Utilities;
 using System.Reflection;
 using HeroMessaging.Abstractions.Plugins;
@@ -25,6 +28,9 @@ public class PluginDiscovery : IPluginDiscovery
     /// Executes discover plugins async.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     public Task<IEnumerable<IPluginDescriptor>> DiscoverPluginsAsync(
         Assembly assembly,
         CancellationToken cancellationToken = default)
@@ -75,6 +81,9 @@ public class PluginDiscovery : IPluginDiscovery
     /// Executes discover plugins async.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     public async Task<IEnumerable<IPluginDescriptor>> DiscoverPluginsAsync(
         string directory,
         string searchPattern = "*.dll",
@@ -125,6 +134,9 @@ public class PluginDiscovery : IPluginDiscovery
     /// Executes discover plugins async.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     public async Task<IEnumerable<IPluginDescriptor>> DiscoverPluginsAsync(
         CancellationToken cancellationToken = default)
     {
@@ -148,6 +160,9 @@ public class PluginDiscovery : IPluginDiscovery
     /// Executes discover plugins async.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     public async Task<IEnumerable<IPluginDescriptor>> DiscoverPluginsAsync(
         PluginCategory category,
         CancellationToken cancellationToken = default)

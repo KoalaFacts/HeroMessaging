@@ -36,6 +36,24 @@ public class ServiceCollectionExtensionsTests
 
     [Fact]
     [Trait("Category", "Unit")]
+    public void AddOpenTelemetryInstrumentation_RegistersPipelineDecoratorFactory()
+    {
+        // Arrange
+        var services = new ServiceCollection();
+        var mockBuilder = new Mock<IHeroMessagingBuilder>();
+        mockBuilder.Setup(b => b.Build()).Returns(services);
+
+        // Act
+        mockBuilder.Object.AddOpenTelemetryInstrumentation();
+
+        // Assert
+        var serviceProvider = services.BuildServiceProvider();
+        var factory = serviceProvider.GetService<IOpenTelemetryPipelineDecoratorFactory>();
+        Assert.NotNull(factory);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
     public void AddOpenTelemetryInstrumentation_WithNullConfigure_UsesDefaultOptions()
     {
         // Arrange

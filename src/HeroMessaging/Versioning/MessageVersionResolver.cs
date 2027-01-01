@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Versioning;
@@ -19,48 +22,57 @@ public class MessageVersionResolver(ILogger<MessageVersionResolver> logger) : IM
     /// <summary>
     /// Gets the version of a message type
     /// </summary>
+#if NET6_0_OR_GREATER
+    public MessageVersion GetVersion([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type messageType)
+#else
     public MessageVersion GetVersion(Type messageType)
+#endif
     {
-        return _typeVersionCache.GetOrAdd(messageType, type =>
+        if (_typeVersionCache.TryGetValue(messageType, out var cached))
         {
-            // Check for MessageVersionAttribute
-            var versionAttribute = type.GetCustomAttribute<MessageVersionAttribute>();
-            if (versionAttribute != null)
-            {
-                _logger.LogDebug("Found version {Version} for message type {MessageType} from attribute",
-                    versionAttribute.Version, type.Name);
-                return versionAttribute.Version;
-            }
+            return cached;
+        }
 
-            // Check if the message implements IVersionedMessage
-            if (typeof(IVersionedMessage).IsAssignableFrom(type))
+        // Check for MessageVersionAttribute
+        var versionAttribute = messageType.GetCustomAttribute<MessageVersionAttribute>();
+        if (versionAttribute != null)
+        {
+            _logger.LogDebug("Found version {Version} for message type {MessageType} from attribute",
+                versionAttribute.Version, messageType.Name);
+            return _typeVersionCache.GetOrAdd(messageType, versionAttribute.Version);
+        }
+
+        // Check if the message implements IVersionedMessage
+        if (typeof(IVersionedMessage).IsAssignableFrom(messageType))
+        {
+            try
             {
-                try
+                // Try to create an instance to get the version
+                var instance = Activator.CreateInstance(messageType);
+                if (instance is IVersionedMessage versionedMessage)
                 {
-                    // Try to create an instance to get the version
-                    var instance = Activator.CreateInstance(type);
-                    if (instance is IVersionedMessage versionedMessage)
-                    {
-                        _logger.LogDebug("Found version {Version} for message type {MessageType} from instance",
-                            versionedMessage.Version, type.Name);
-                        return versionedMessage.Version;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Could not create instance of {MessageType} to determine version", type.Name);
+                    _logger.LogDebug("Found version {Version} for message type {MessageType} from instance",
+                        versionedMessage.Version, messageType.Name);
+                    return _typeVersionCache.GetOrAdd(messageType, versionedMessage.Version);
                 }
             }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not create instance of {MessageType} to determine version", messageType.Name);
+            }
+        }
 
-            // Default to version 1.0.0
-            _logger.LogDebug("Using default version 1.0.0 for message type {MessageType}", type.Name);
-            return new MessageVersion(1, 0, 0);
-        });
+        // Default to version 1.0.0
+        _logger.LogDebug("Using default version 1.0.0 for message type {MessageType}", messageType.Name);
+        return _typeVersionCache.GetOrAdd(messageType, new MessageVersion(1, 0, 0));
     }
 
     /// <summary>
     /// Gets the version of a message instance
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Resolving message version from a runtime instance type uses reflection. Pass a statically typed message or implement IVersionedMessage.")]
+#endif
     public MessageVersion GetVersion(IMessage message)
     {
         if (message is IVersionedMessage versionedMessage)
@@ -74,25 +86,35 @@ public class MessageVersionResolver(ILogger<MessageVersionResolver> logger) : IM
     /// <summary>
     /// Gets comprehensive version information for a message type
     /// </summary>
+#if NET6_0_OR_GREATER
+    public MessageVersionInfo GetVersionInfo([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor | DynamicallyAccessedMemberTypes.PublicProperties)] Type messageType)
+#else
     public MessageVersionInfo GetVersionInfo(Type messageType)
+#endif
     {
-        return _typeInfoCache.GetOrAdd(messageType, type =>
+        if (_typeInfoCache.TryGetValue(messageType, out var cached))
         {
-            var version = GetVersion(type);
-            var properties = AnalyzeProperties(type);
+            return cached;
+        }
 
-            return new MessageVersionInfo(
-                type,
-                version,
-                GetMessageTypeName(type),
-                properties.ToList().AsReadOnly()
-            );
-        });
+        var version = GetVersion(messageType);
+        var properties = AnalyzeProperties(messageType);
+
+        var info = new MessageVersionInfo(
+            messageType,
+            version,
+            GetMessageTypeName(messageType),
+            properties.ToList().AsReadOnly()
+        );
+        return _typeInfoCache.GetOrAdd(messageType, info);
     }
 
     /// <summary>
     /// Validates that a message conforms to version constraints
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Validating message properties against version constraints uses reflection and is not compatible with NativeAOT.")]
+#endif
     public MessageVersionValidationResult ValidateMessage(IMessage message, MessageVersion targetVersion)
     {
         var messageType = message.GetType();
@@ -150,14 +172,22 @@ public class MessageVersionResolver(ILogger<MessageVersionResolver> logger) : IM
     /// <summary>
     /// Gets all versions that have been registered for a message type
     /// </summary>
+#if NET6_0_OR_GREATER
+    public IEnumerable<MessageVersion> GetKnownVersions([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type messageType)
+#else
     public IEnumerable<MessageVersion> GetKnownVersions(Type messageType)
+#endif
     {
         // In a more advanced implementation, this could return all known versions
         // from a registry or database. For now, return the current version.
         yield return GetVersion(messageType);
     }
 
+#if NET6_0_OR_GREATER
+    private IEnumerable<MessagePropertyInfo> AnalyzeProperties([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] Type messageType)
+#else
     private IEnumerable<MessagePropertyInfo> AnalyzeProperties(Type messageType)
+#endif
     {
         var properties = messageType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
 
@@ -183,7 +213,11 @@ public class MessageVersionResolver(ILogger<MessageVersionResolver> logger) : IM
         return messageType.FullName ?? messageType.Name;
     }
 
+#if NET6_0_OR_GREATER
+    private static bool IsDefaultValue(object value, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type type)
+#else
     private static bool IsDefaultValue(object value, Type type)
+#endif
     {
         if (value == null) return !type.IsValueType || Nullable.GetUnderlyingType(type) != null;
 
@@ -205,27 +239,45 @@ public interface IMessageVersionResolver
     /// <summary>
     /// Gets the version of a message type
     /// </summary>
+#if NET6_0_OR_GREATER
+    MessageVersion GetVersion([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type messageType);
+#else
     MessageVersion GetVersion(Type messageType);
+#endif
 
     /// <summary>
     /// Gets the version of a message instance
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Resolving message version from a runtime instance type uses reflection. Pass a statically typed message or implement IVersionedMessage.")]
+#endif
     MessageVersion GetVersion(IMessage message);
 
     /// <summary>
     /// Gets comprehensive version information for a message type
     /// </summary>
+#if NET6_0_OR_GREATER
+    MessageVersionInfo GetVersionInfo([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor | DynamicallyAccessedMemberTypes.PublicProperties)] Type messageType);
+#else
     MessageVersionInfo GetVersionInfo(Type messageType);
+#endif
 
     /// <summary>
     /// Validates that a message conforms to version constraints
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Validating message properties against version constraints uses reflection and is not compatible with NativeAOT.")]
+#endif
     MessageVersionValidationResult ValidateMessage(IMessage message, MessageVersion targetVersion);
 
     /// <summary>
     /// Gets all known versions for a message type
     /// </summary>
+#if NET6_0_OR_GREATER
+    IEnumerable<MessageVersion> GetKnownVersions([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor)] Type messageType);
+#else
     IEnumerable<MessageVersion> GetKnownVersions(Type messageType);
+#endif
 }
 
 /// <summary>

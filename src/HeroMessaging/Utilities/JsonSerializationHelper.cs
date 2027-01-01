@@ -1,7 +1,14 @@
 using System;
 using System.Buffers;
+#if NET8_0_OR_GREATER
+using System.Runtime.CompilerServices;
+#endif
 using System.Text;
 using System.Text.Json;
+#if NET8_0_OR_GREATER
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+#endif
 using HeroMessaging.Internal;
 
 namespace HeroMessaging.Utilities;
@@ -13,15 +20,70 @@ namespace HeroMessaging.Utilities;
 public sealed class DefaultJsonSerializer : IJsonSerializer
 {
     private readonly DefaultBufferPoolManager _bufferPool;
+#if NET8_0_OR_GREATER
+    private readonly JsonSerializerOptions _defaultOptions;
+    private readonly IJsonTypeInfoResolver _defaultResolver;
+    private readonly ConditionalWeakTable<JsonSerializerOptions, JsonSerializerOptions> _resolvedOptionsCache = [];
+#endif
 
     /// <summary>
-    /// Creates a new instance of DefaultJsonSerializer.
+    /// Creates a new instance of DefaultJsonSerializer using reflection-based JSON metadata when no resolver is supplied.
     /// </summary>
     /// <param name="bufferPool">Buffer pool manager for efficient memory allocation</param>
     public DefaultJsonSerializer(DefaultBufferPoolManager bufferPool)
     {
         _bufferPool = bufferPool ?? throw new ArgumentNullException(nameof(bufferPool));
+#if NET8_0_OR_GREATER
+        _defaultResolver = new DefaultJsonTypeInfoResolver();
+        _defaultOptions = new JsonSerializerOptions { TypeInfoResolver = _defaultResolver };
+#endif
     }
+
+#if NET8_0_OR_GREATER
+    /// <summary>
+    /// Creates a NativeAOT-compatible instance of <see cref="DefaultJsonSerializer"/> using a source-generated <see cref="JsonSerializerContext"/>.
+    /// </summary>
+    /// <param name="bufferPool">Buffer pool manager for efficient memory allocation.</param>
+    /// <param name="context">The source-generated <see cref="JsonSerializerContext"/> providing metadata.</param>
+    public DefaultJsonSerializer(DefaultBufferPoolManager bufferPool, JsonSerializerContext context)
+    {
+        _bufferPool = bufferPool ?? throw new ArgumentNullException(nameof(bufferPool));
+        ArgumentNullException.ThrowIfNull(context);
+        _defaultOptions = context.Options;
+        _defaultResolver = context.Options.TypeInfoResolver ?? context;
+    }
+
+    /// <summary>
+    /// Creates a NativeAOT-compatible instance of <see cref="DefaultJsonSerializer"/> using an explicit <see cref="IJsonTypeInfoResolver"/>.
+    /// </summary>
+    /// <param name="bufferPool">Buffer pool manager for efficient memory allocation.</param>
+    /// <param name="typeInfoResolver">The metadata resolver providing JSON type information.</param>
+    public DefaultJsonSerializer(DefaultBufferPoolManager bufferPool, IJsonTypeInfoResolver typeInfoResolver)
+    {
+        _bufferPool = bufferPool ?? throw new ArgumentNullException(nameof(bufferPool));
+        ArgumentNullException.ThrowIfNull(typeInfoResolver);
+        _defaultResolver = typeInfoResolver;
+        _defaultOptions = new JsonSerializerOptions { TypeInfoResolver = typeInfoResolver };
+    }
+
+    private JsonSerializerOptions ResolveOptions(JsonSerializerOptions? options)
+    {
+        if (options is null)
+        {
+            return _defaultOptions;
+        }
+
+        if (options.TypeInfoResolver is not null)
+        {
+            return options;
+        }
+
+        return _resolvedOptionsCache.GetValue(options, key => new JsonSerializerOptions(key)
+        {
+            TypeInfoResolver = _defaultResolver
+        });
+    }
+#endif
 
     /// <summary>
     /// Serializes an object to JSON and returns the UTF-8 string.
@@ -39,7 +101,12 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 
         using (var writer = new Utf8JsonWriter(bufferWriter, writerOptions))
         {
+#if NET8_0_OR_GREATER
+            var resolved = ResolveOptions(options);
+            JsonSerializer.Serialize(writer, value, resolved.GetTypeInfo(value.GetType()));
+#else
             JsonSerializer.Serialize(writer, value, value.GetType(), options);
+#endif
         }
 
         // Convert UTF-8 bytes to string
@@ -67,7 +134,13 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 
         using (var writer = new Utf8JsonWriter(bufferWriter, writerOptions))
         {
+#if NET8_0_OR_GREATER
+            var resolved = ResolveOptions(options);
+            var typeInfo = (JsonTypeInfo<T>)resolved.GetTypeInfo(typeof(T));
+            JsonSerializer.Serialize(writer, value, typeInfo);
+#else
             JsonSerializer.Serialize(writer, value, options);
+#endif
         }
 
         // Convert UTF-8 bytes to string
@@ -95,7 +168,13 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 
         using (var writer = new Utf8JsonWriter(bufferWriter, writerOptions))
         {
+#if NET8_0_OR_GREATER
+            var resolved = ResolveOptions(options);
+            var effectiveType = type == typeof(object) && value is not null ? value.GetType() : type;
+            JsonSerializer.Serialize(writer, value, resolved.GetTypeInfo(effectiveType));
+#else
             JsonSerializer.Serialize(writer, value, type, options);
+#endif
         }
 
         // Convert UTF-8 bytes to string
@@ -121,7 +200,13 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
         };
 
         using var writer = new Utf8JsonWriter(buffer, writerOptions);
+#if NET8_0_OR_GREATER
+        var resolved = ResolveOptions(options);
+        var typeInfo = (JsonTypeInfo<T>)resolved.GetTypeInfo(typeof(T));
+        JsonSerializer.Serialize(writer, value, typeInfo);
+#else
         JsonSerializer.Serialize(writer, value, options);
+#endif
     }
 #endif
 
@@ -150,7 +235,13 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 #endif
 
             var reader = new Utf8JsonReader(utf8Bytes[..bytesWritten]);
+#if NET8_0_OR_GREATER
+            var resolved = ResolveOptions(options);
+            var typeInfo = (JsonTypeInfo<T>)resolved.GetTypeInfo(typeof(T));
+            return JsonSerializer.Deserialize(ref reader, typeInfo);
+#else
             return JsonSerializer.Deserialize<T>(ref reader, options);
+#endif
         }
         else
         {
@@ -160,7 +251,13 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
             utf8Bytes.CopyTo(pooledBuffer.Span);
 
             var reader = new Utf8JsonReader(pooledBuffer.Span[..utf8Bytes.Length]);
+#if NET8_0_OR_GREATER
+            var resolved = ResolveOptions(options);
+            var typeInfo = (JsonTypeInfo<T>)resolved.GetTypeInfo(typeof(T));
+            return JsonSerializer.Deserialize(ref reader, typeInfo);
+#else
             return JsonSerializer.Deserialize<T>(ref reader, options);
+#endif
         }
     }
 
@@ -188,7 +285,12 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 #endif
 
             var reader = new Utf8JsonReader(utf8Bytes[..bytesWritten]);
+#if NET8_0_OR_GREATER
+            var resolved = ResolveOptions(options);
+            return JsonSerializer.Deserialize(ref reader, resolved.GetTypeInfo(type));
+#else
             return JsonSerializer.Deserialize(ref reader, type, options);
+#endif
         }
         else
         {
@@ -198,7 +300,12 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
             utf8Bytes.CopyTo(pooledBuffer.Span);
 
             var reader = new Utf8JsonReader(pooledBuffer.Span[..utf8Bytes.Length]);
+#if NET8_0_OR_GREATER
+            var resolved = ResolveOptions(options);
+            return JsonSerializer.Deserialize(ref reader, resolved.GetTypeInfo(type));
+#else
             return JsonSerializer.Deserialize(ref reader, type, options);
+#endif
         }
     }
 
@@ -218,7 +325,13 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 
         using (var writer = new Utf8JsonWriter(bufferWriter, writerOptions))
         {
+#if NET8_0_OR_GREATER
+            var resolved = ResolveOptions(options);
+            var typeInfo = (JsonTypeInfo<T>)resolved.GetTypeInfo(typeof(T));
+            JsonSerializer.Serialize(writer, value, typeInfo);
+#else
             JsonSerializer.Serialize(writer, value, options);
+#endif
         }
 
         return bufferWriter.WrittenCount;

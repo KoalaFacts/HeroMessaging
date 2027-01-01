@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Utilities;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Messages;
@@ -38,7 +41,11 @@ public class SagaOrchestrator<TSaga> where TSaga : class, ISaga, new()
     /// <summary>
     /// Process an event for a saga instance
     /// </summary>
+#if NET6_0_OR_GREATER
+    public async Task ProcessAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TEvent>(TEvent @event, CancellationToken cancellationToken = default)
+#else
     public async Task ProcessAsync<TEvent>(TEvent @event, CancellationToken cancellationToken = default)
+#endif
         where TEvent : IEvent
     {
         var correlationId = ExtractCorrelationId(@event);
@@ -119,7 +126,13 @@ public class SagaOrchestrator<TSaga> where TSaga : class, ISaga, new()
             correlationId, sagaInstance.Version);
     }
 
-    private Guid ExtractCorrelationId(IEvent @event)
+#if NET6_0_OR_GREATER
+    private Guid ExtractCorrelationId<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TEvent>(TEvent @event)
+        where TEvent : IEvent
+#else
+    private Guid ExtractCorrelationId<TEvent>(TEvent @event)
+        where TEvent : IEvent
+#endif
     {
         if (@event is IMessage message && !string.IsNullOrEmpty(message.CorrelationId))
         {
@@ -130,7 +143,7 @@ public class SagaOrchestrator<TSaga> where TSaga : class, ISaga, new()
         }
 
         // Try to extract from event properties using reflection
-        var correlationIdProperty = @event.GetType().GetProperty("CorrelationId");
+        var correlationIdProperty = typeof(TEvent).GetProperty("CorrelationId");
         if (correlationIdProperty != null)
         {
             var value = correlationIdProperty.GetValue(@event);

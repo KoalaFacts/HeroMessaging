@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Versioning;
 using Microsoft.Extensions.Logging;
@@ -20,6 +23,9 @@ public class VersionedMessageService(
     /// <summary>
     /// Converts a message to a specific version
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Resolving message version from a runtime instance type uses reflection.")]
+#endif
     public async Task<TMessage> ConvertToVersionAsync<TMessage>(TMessage message, MessageVersion targetVersion, CancellationToken cancellationToken = default)
         where TMessage : class, IMessage
     {
@@ -43,6 +49,9 @@ public class VersionedMessageService(
     /// <summary>
     /// Ensures a message is compatible with a specific version, converting if necessary
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Resolving message version from a runtime instance type uses reflection.")]
+#endif
     public async Task<TMessage> EnsureCompatibilityAsync<TMessage>(TMessage message, MessageVersion requiredVersion, CancellationToken cancellationToken = default)
         where TMessage : class, IMessage
     {
@@ -67,6 +76,9 @@ public class VersionedMessageService(
     /// <summary>
     /// Validates that a message conforms to version constraints
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Validating message properties against version constraints uses reflection and is not compatible with NativeAOT.")]
+#endif
     public MessageVersionValidationResult ValidateMessage<TMessage>(TMessage message, MessageVersion targetVersion)
         where TMessage : class, IMessage
     {
@@ -78,7 +90,11 @@ public class VersionedMessageService(
     /// <summary>
     /// Gets version information for a message type
     /// </summary>
+#if NET6_0_OR_GREATER
+    public MessageVersionInfo GetVersionInfo<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor | DynamicallyAccessedMemberTypes.PublicProperties)] TMessage>() where TMessage : class, IMessage
+#else
     public MessageVersionInfo GetVersionInfo<TMessage>() where TMessage : class, IMessage
+#endif
     {
         return _versionResolver.GetVersionInfo(typeof(TMessage));
     }
@@ -86,6 +102,9 @@ public class VersionedMessageService(
     /// <summary>
     /// Gets version information for a message instance
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Resolving message version info from a runtime instance type uses reflection.")]
+#endif
     public MessageVersionInfo GetVersionInfo<TMessage>(TMessage message) where TMessage : class, IMessage
     {
         if (message == null) throw new ArgumentNullException(nameof(message));
@@ -163,29 +182,45 @@ public interface IVersionedMessageService
     /// <summary>
     /// Converts a message to a specific version
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Resolving message version from a runtime instance type uses reflection.")]
+#endif
     Task<TMessage> ConvertToVersionAsync<TMessage>(TMessage message, MessageVersion targetVersion, CancellationToken cancellationToken = default)
         where TMessage : class, IMessage;
 
     /// <summary>
     /// Ensures a message is compatible with a specific version, converting if necessary
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Resolving message version from a runtime instance type uses reflection.")]
+#endif
     Task<TMessage> EnsureCompatibilityAsync<TMessage>(TMessage message, MessageVersion requiredVersion, CancellationToken cancellationToken = default)
         where TMessage : class, IMessage;
 
     /// <summary>
     /// Validates that a message conforms to version constraints
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Validating message properties against version constraints uses reflection and is not compatible with NativeAOT.")]
+#endif
     MessageVersionValidationResult ValidateMessage<TMessage>(TMessage message, MessageVersion targetVersion)
         where TMessage : class, IMessage;
 
     /// <summary>
     /// Gets version information for a message type
     /// </summary>
+#if NET6_0_OR_GREATER
+    MessageVersionInfo GetVersionInfo<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicParameterlessConstructor | DynamicallyAccessedMemberTypes.PublicProperties)] TMessage>() where TMessage : class, IMessage;
+#else
     MessageVersionInfo GetVersionInfo<TMessage>() where TMessage : class, IMessage;
+#endif
 
     /// <summary>
     /// Gets version information for a message instance
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Resolving message version info from a runtime instance type uses reflection.")]
+#endif
     MessageVersionInfo GetVersionInfo<TMessage>(TMessage message) where TMessage : class, IMessage;
 
     /// <summary>

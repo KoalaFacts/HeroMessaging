@@ -1,6 +1,7 @@
 using HeroMessaging.Abstractions.Commands;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Messages;
+using HeroMessaging.Abstractions.Queries;
 using HeroMessaging.Abstractions.Validation;
 using HeroMessaging.Tests.TestUtilities;
 using HeroMessaging.Validation;
@@ -416,9 +417,69 @@ public sealed class MessageTypeValidatorTests
         Assert.DoesNotContain("IEvent", result.Errors[0]);
     }
 
+    [Fact]
+    public async Task ValidateAsync_WithGenericQueryDefinition_MatchesIQueryImplementationsOnly()
+    {
+        var validator = new MessageTypeValidator(typeof(IQuery<>));
+
+        var queryResult = await validator.ValidateAsync(new TestQuery(), cancellationToken: TestContext.Current.CancellationToken);
+        var commandResult = await validator.ValidateAsync(new TestCommand(), cancellationToken: TestContext.Current.CancellationToken);
+        var responseCommandResult = await validator.ValidateAsync(new TestResponseCommand(), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(queryResult.IsValid);
+        Assert.False(commandResult.IsValid);
+        Assert.False(responseCommandResult.IsValid);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WithGenericCommandDefinition_MatchesICommandWithResponseOnly()
+    {
+        var validator = new MessageTypeValidator(typeof(ICommand<>));
+
+        var responseCommandResult = await validator.ValidateAsync(new TestResponseCommand(), cancellationToken: TestContext.Current.CancellationToken);
+        var plainCommandResult = await validator.ValidateAsync(new TestCommand(), cancellationToken: TestContext.Current.CancellationToken);
+        var queryResult = await validator.ValidateAsync(new TestQuery(), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(responseCommandResult.IsValid);
+        Assert.False(plainCommandResult.IsValid);
+        Assert.False(queryResult.IsValid);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WithGenericMessageDefinition_MatchesIResponseMessageImplementationsOnly()
+    {
+        var validator = new MessageTypeValidator(typeof(IMessage<>));
+
+        var queryResult = await validator.ValidateAsync(new TestQuery(), cancellationToken: TestContext.Current.CancellationToken);
+        var responseCommandResult = await validator.ValidateAsync(new TestResponseCommand(), cancellationToken: TestContext.Current.CancellationToken);
+        var plainMessageResult = await validator.ValidateAsync(new TestMessage(), cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(queryResult.IsValid);
+        Assert.True(responseCommandResult.IsValid);
+        Assert.False(plainMessageResult.IsValid);
+    }
+
     #endregion
 
     #region Test Helper Classes
+
+    public class TestQuery : IQuery<string>
+    {
+        public Guid MessageId { get; set; } = Guid.NewGuid();
+        public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.UtcNow;
+        public string? CorrelationId { get; set; }
+        public string? CausationId { get; set; }
+        public Dictionary<string, object>? Metadata { get; set; }
+    }
+
+    public class TestResponseCommand : ICommand<int>
+    {
+        public Guid MessageId { get; set; } = Guid.NewGuid();
+        public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.UtcNow;
+        public string? CorrelationId { get; set; }
+        public string? CausationId { get; set; }
+        public Dictionary<string, object>? Metadata { get; set; }
+    }
 
     public class TestMessage : IMessage
     {

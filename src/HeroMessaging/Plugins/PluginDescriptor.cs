@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Plugins;
 
 namespace HeroMessaging.Plugins;
@@ -30,6 +33,9 @@ public class PluginDescriptor : IPluginDescriptor
     /// <summary>
     /// Gets or sets plugin type.
     /// </summary>
+#if NET6_0_OR_GREATER
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.Interfaces | DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.PublicProperties)]
+#endif
     public Type PluginType { get; set; } = typeof(object);
     /// <summary>
     /// Gets or sets dependencies.
@@ -54,7 +60,11 @@ public class PluginDescriptor : IPluginDescriptor
     /// Initializes a new instance of the <see cref="PluginDescriptor"/> class.
     /// </summary>
 
+#if NET6_0_OR_GREATER
+    public PluginDescriptor([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.Interfaces | DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.PublicProperties)] Type pluginType, HeroMessagingPluginAttribute? attribute = null)
+#else
     public PluginDescriptor(Type pluginType, HeroMessagingPluginAttribute? attribute = null)
+#endif
     {
         PluginType = pluginType ?? throw new ArgumentNullException(nameof(pluginType));
         AssemblyName = pluginType.Assembly.GetName().Name ?? pluginType.Assembly.FullName ?? string.Empty;
@@ -80,7 +90,11 @@ public class PluginDescriptor : IPluginDescriptor
         ExtractMetadata(pluginType);
     }
 
+#if NET6_0_OR_GREATER
+    private void ExtractMetadata([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.Interfaces | DynamicallyAccessedMemberTypes.PublicConstructors | DynamicallyAccessedMemberTypes.PublicProperties)] Type pluginType)
+#else
     private void ExtractMetadata(Type pluginType)
+#endif
     {
         var features = new List<string>();
         var dependencies = new List<string>();

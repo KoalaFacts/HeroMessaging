@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 
 namespace HeroMessaging.Abstractions.Plugins;
@@ -10,6 +13,9 @@ public interface IPluginDiscovery
     /// <summary>
     /// Discover plugins in the specified assembly
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     Task<IEnumerable<IPluginDescriptor>> DiscoverPluginsAsync(
         Assembly assembly,
         CancellationToken cancellationToken = default);
@@ -17,6 +23,9 @@ public interface IPluginDiscovery
     /// <summary>
     /// Discover plugins in assemblies from the specified directory
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     Task<IEnumerable<IPluginDescriptor>> DiscoverPluginsAsync(
         string directory,
         string searchPattern = "*.dll",
@@ -25,12 +34,18 @@ public interface IPluginDiscovery
     /// <summary>
     /// Discover plugins in the current application domain
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     Task<IEnumerable<IPluginDescriptor>> DiscoverPluginsAsync(
         CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Discover plugins by category
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Plugin discovery scans assemblies via reflection and is not compatible with NativeAOT. Register plugins explicitly via AddPlugin<TPlugin>() instead.")]
+#endif
     Task<IEnumerable<IPluginDescriptor>> DiscoverPluginsAsync(
         PluginCategory category,
         CancellationToken cancellationToken = default);

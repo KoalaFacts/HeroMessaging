@@ -1,3 +1,7 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
+
 namespace HeroMessaging.Abstractions.Plugins;
 
 /// <summary>
@@ -8,6 +12,9 @@ public interface IPluginLoader
     /// <summary>
     /// Load a plugin from its descriptor
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Dynamic plugin instantiation may construct default value-type constructor arguments via reflection. Register plugins explicitly in DI for NativeAOT.")]
+#endif
     Task<IMessagingPlugin> LoadAsync(
         IPluginDescriptor descriptor,
         IServiceProvider serviceProvider,
@@ -16,6 +23,9 @@ public interface IPluginLoader
     /// <summary>
     /// Load and configure a plugin
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Dynamic plugin instantiation may construct default value-type constructor arguments via reflection. Register plugins explicitly in DI for NativeAOT.")]
+#endif
     Task<IMessagingPlugin> LoadAsync(
         IPluginDescriptor descriptor,
         IServiceProvider serviceProvider,

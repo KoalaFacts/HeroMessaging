@@ -28,7 +28,7 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
     /// Gets services.
     /// </summary>
     public IServiceCollection Services { get; } = services;
-    private readonly List<Assembly> _assemblies = [];
+    private readonly List<Action<IServiceCollection>> _assemblyScanners = [];
     private readonly List<IMessagingPlugin> _plugins = [];
     private readonly ProcessingOptions _processingOptions = new();
     private readonly EventBusOptions _eventBusOptions = new();
@@ -143,18 +143,28 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
     /// Executes scan assembly.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     public IHeroMessagingBuilder ScanAssembly(Assembly assembly)
     {
-        _assemblies.Add(assembly);
+        _assemblyScanners.Add(services => RegisterHandlersFromAssembly(services, assembly));
         return this;
     }
     /// <summary>
     /// Executes scan assemblies.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
     public IHeroMessagingBuilder ScanAssemblies(params IEnumerable<Assembly> assemblies)
     {
-        _assemblies.AddRange(assemblies);
+        foreach (var assembly in assemblies)
+        {
+            ScanAssembly(assembly);
+        }
+
         return this;
     }
     /// <summary>
@@ -354,33 +364,41 @@ public class HeroMessagingBuilder(IServiceCollection services) : IHeroMessagingB
 
     private void RegisterHandlers()
     {
-        foreach (var assembly in _assemblies)
+        foreach (var scanner in _assemblyScanners)
         {
-            var handlerTypes = assembly.GetTypes()
-                .Where(t => t.IsClass && !t.IsAbstract)
-                .Where(t => t.GetInterfaces().Any(i =>
-                    i.IsGenericType && (
-                        i.GetGenericTypeDefinition() == typeof(ICommandHandler<>) ||
-                        i.GetGenericTypeDefinition() == typeof(ICommandHandler<,>) ||
-                        i.GetGenericTypeDefinition() == typeof(IQueryHandler<,>) ||
-                        i.GetGenericTypeDefinition() == typeof(IEventHandler<>)
-                    )))
-                .ToList();
+            scanner(Services);
+        }
+    }
 
-            foreach (var handlerType in handlerTypes)
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
+#endif
+    private static void RegisterHandlersFromAssembly(IServiceCollection services, Assembly assembly)
+    {
+        var handlerTypes = assembly.GetTypes()
+            .Where(t => t.IsClass && !t.IsAbstract)
+            .Where(t => t.GetInterfaces().Any(i =>
+                i.IsGenericType && (
+                    i.GetGenericTypeDefinition() == typeof(ICommandHandler<>) ||
+                    i.GetGenericTypeDefinition() == typeof(ICommandHandler<,>) ||
+                    i.GetGenericTypeDefinition() == typeof(IQueryHandler<,>) ||
+                    i.GetGenericTypeDefinition() == typeof(IEventHandler<>)
+                )))
+            .ToList();
+
+        foreach (var handlerType in handlerTypes)
+        {
+            var interfaces = handlerType.GetInterfaces()
+                .Where(i => i.IsGenericType && (
+                    i.GetGenericTypeDefinition() == typeof(ICommandHandler<>) ||
+                    i.GetGenericTypeDefinition() == typeof(ICommandHandler<,>) ||
+                    i.GetGenericTypeDefinition() == typeof(IQueryHandler<,>) ||
+                    i.GetGenericTypeDefinition() == typeof(IEventHandler<>)
+                ));
+
+            foreach (var @interface in interfaces)
             {
-                var interfaces = handlerType.GetInterfaces()
-                    .Where(i => i.IsGenericType && (
-                        i.GetGenericTypeDefinition() == typeof(ICommandHandler<>) ||
-                        i.GetGenericTypeDefinition() == typeof(ICommandHandler<,>) ||
-                        i.GetGenericTypeDefinition() == typeof(IQueryHandler<,>) ||
-                        i.GetGenericTypeDefinition() == typeof(IEventHandler<>)
-                    ));
-
-                foreach (var @interface in interfaces)
-                {
-                    Services.AddTransient(@interface, handlerType);
-                }
+                services.AddTransient(@interface, handlerType);
             }
         }
     }

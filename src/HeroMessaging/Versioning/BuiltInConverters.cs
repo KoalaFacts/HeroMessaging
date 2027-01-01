@@ -1,3 +1,6 @@
+#if NET6_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Versioning;
@@ -155,7 +158,11 @@ public class PropertyMappingConverter<TMessage>(
 /// <summary>
 /// Converter that applies transformation functions to properties
 /// </summary>
+#if NET6_0_OR_GREATER
+public class TransformationConverter<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TMessage>(
+#else
 public class TransformationConverter<TMessage>(
+#endif
     MessageVersion fromVersion,
     MessageVersion toVersion,
     IReadOnlyDictionary<string, Func<object?, object?>> transformations,
@@ -272,7 +279,11 @@ public static class MessageConverterBuilder
     /// <summary>
     /// Creates a transformation converter
     /// </summary>
+#if NET6_0_OR_GREATER
+    public static TransformationConverter<TMessage> ForTransformation<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties)] TMessage>(
+#else
     public static TransformationConverter<TMessage> ForTransformation<TMessage>(
+#endif
         MessageVersion fromVersion,
         MessageVersion toVersion,
         IReadOnlyDictionary<string, Func<object?, object?>> transformations,

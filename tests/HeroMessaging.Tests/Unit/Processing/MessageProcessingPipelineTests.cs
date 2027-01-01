@@ -518,6 +518,49 @@ public sealed class MessageProcessingPipelineTests : IDisposable
         Assert.True(result.Success);
     }
 
+    [Fact]
+    public async Task Build_WithOpenTelemetryFactoryInDi_UsesFactoryWithoutReflection()
+    {
+        // Arrange
+        var factoryInvoked = false;
+        var decoratorInvoked = false;
+        _services.AddSingleton<HeroMessaging.Abstractions.Observability.IOpenTelemetryPipelineDecoratorFactory>(
+            new TestOpenTelemetryDecoratorFactory((inner, _) =>
+            {
+                factoryInvoked = true;
+                return new CustomTestDecorator(inner, () => decoratorInvoked = true);
+            }));
+
+        var builder = CreateBuilder();
+        var innerProcessor = new Mock<IMessageProcessor>();
+        var message = new TestMessage();
+        var context = new ProcessingContext();
+
+        innerProcessor
+            .Setup(p => p.ProcessAsync(message, context, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ProcessingResult.Successful());
+
+        // Act
+        var pipeline = builder
+            .UseOpenTelemetry()
+            .Build(innerProcessor.Object);
+
+        var result = await pipeline.ProcessAsync(message, context, cancellationToken: TestContext.Current.CancellationToken);
+
+        // Assert
+        Assert.True(result.Success);
+        Assert.True(factoryInvoked);
+        Assert.True(decoratorInvoked);
+        innerProcessor.Verify(p => p.ProcessAsync(message, context, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private sealed class TestOpenTelemetryDecoratorFactory(
+        Func<IMessageProcessor, TimeProvider, IMessageProcessor> create)
+        : HeroMessaging.Abstractions.Observability.IOpenTelemetryPipelineDecoratorFactory
+    {
+        public IMessageProcessor Create(IMessageProcessor inner, TimeProvider timeProvider) => create(inner, timeProvider);
+    }
+
     #endregion
 
     #region Test Helper Classes

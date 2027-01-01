@@ -31,6 +31,8 @@ public static class ExtensionsToIHeroMessagingBuilderForOpenTelemetry
 
         // Register transport instrumentation
         services.TryAddSingleton<ITransportInstrumentation>(OpenTelemetryTransportInstrumentation.Instance);
+        services.TryAddSingleton<IOpenTelemetryPipelineDecoratorFactory, DefaultOpenTelemetryPipelineDecoratorFactory>();
+        OpenTelemetryPipelineHook.Register(static (inner, timeProvider) => new OpenTelemetryDecorator(inner, timeProvider));
 
         // Register OpenTelemetry tracing
         if (options.EnableTracing)
