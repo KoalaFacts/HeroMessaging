@@ -16,7 +16,7 @@ internal static class EventBusScenarios
         // 1. Single & multi-handler PublishAsync + PublishAndWaitAsync on real NativeAOT
         var state = new ProbeState();
         var secondState = new ProbeState();
-        using (var provider = BaseServices(state)
+        await using (var provider = BaseServices(state)
             .AddSingleton<IEventHandler<ProbeEvent>>(new SecondProbeHandler(secondState))
             .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }))
         {
@@ -29,7 +29,7 @@ internal static class EventBusScenarios
         }
 
         // 2. Unhandled event returns cleanly
-        using (var provider = new ServiceCollection()
+        await using (var provider = new ServiceCollection()
             .AddSingleton(TimeProvider.System)
             .BuildServiceProvider())
         {
@@ -41,7 +41,7 @@ internal static class EventBusScenarios
 
         // 3. Handler failure isolation & metrics
         var healthyState = new ProbeState();
-        using (var provider = BaseServices(new ProbeState())
+        await using (var provider = BaseServices(new ProbeState())
             .RemoveAll<IEventHandler<ProbeEvent>>()
             .AddSingleton<IEventHandler<ProbeEvent>>(new FailingProbeHandler())
             .AddSingleton<IEventHandler<ProbeEvent>>(new SecondProbeHandler(healthyState))
@@ -73,7 +73,7 @@ internal static class EventBusScenarios
         // 5. Idempotency deduplication per concrete handler
         var idemState = new ProbeState();
         var store = new InMemoryIdempotencyStore(TimeProvider.System);
-        using (var provider = BaseServices(idemState)
+        await using (var provider = BaseServices(idemState)
             .AddSingleton<IIdempotencyStore>(store)
             .AddSingleton<IIdempotencyPolicy>(new DefaultIdempotencyPolicy())
             .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }))
@@ -86,7 +86,7 @@ internal static class EventBusScenarios
         }
 
         // 6. Custom non-keyed provider fails explicitly on NativeAOT
-        using (var provider = BaseServices(new ProbeState()).BuildServiceProvider())
+        await using (var provider = BaseServices(new ProbeState()).BuildServiceProvider())
         {
             await using var bus = new EventBus(new PlainProvider(provider), logger: null, options: null);
             Exception? captured = null;
