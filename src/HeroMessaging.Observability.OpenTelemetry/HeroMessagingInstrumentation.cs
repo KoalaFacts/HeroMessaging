@@ -139,17 +139,14 @@ public static class HeroMessagingInstrumentation
     /// </summary>
     public static void RecordMessageSent(string messageType, string destination, long sizeInBytes = 0)
     {
-        var tags = new[]
-        {
-            new KeyValuePair<string, object?>("message_type", messageType),
-            new KeyValuePair<string, object?>("destination", destination)
-        };
+        var typeTag = new KeyValuePair<string, object?>("message_type", messageType);
+        var destinationTag = new KeyValuePair<string, object?>("destination", destination);
 
-        MessagesSentCounter.Add(1, tags);
+        MessagesSentCounter.Add(1, typeTag, destinationTag);
 
         if (sizeInBytes > 0)
         {
-            MessageSize.Record(sizeInBytes, tags);
+            MessageSize.Record(sizeInBytes, typeTag, destinationTag);
         }
     }
 
@@ -158,13 +155,10 @@ public static class HeroMessagingInstrumentation
     /// </summary>
     public static void RecordMessageReceived(string messageType, string source)
     {
-        var tags = new[]
-        {
+        MessagesReceivedCounter.Add(
+            1,
             new KeyValuePair<string, object?>("message_type", messageType),
-            new KeyValuePair<string, object?>("source", source)
-        };
-
-        MessagesReceivedCounter.Add(1, tags);
+            new KeyValuePair<string, object?>("source", source));
     }
 
     /// <summary>
@@ -172,13 +166,10 @@ public static class HeroMessagingInstrumentation
     /// </summary>
     public static void RecordMessageFailed(string messageType, string reason)
     {
-        var tags = new[]
-        {
+        MessagesFailedCounter.Add(
+            1,
             new KeyValuePair<string, object?>("message_type", messageType),
-            new KeyValuePair<string, object?>("reason", reason)
-        };
-
-        MessagesFailedCounter.Add(1, tags);
+            new KeyValuePair<string, object?>("reason", reason));
     }
 
     /// <summary>
@@ -186,12 +177,9 @@ public static class HeroMessagingInstrumentation
     /// </summary>
     public static void RecordProcessingDuration(string messageType, double durationMs)
     {
-        var tags = new[]
-        {
-            new KeyValuePair<string, object?>("message_type", messageType)
-        };
-
-        MessageProcessingDuration.Record(durationMs, tags);
+        MessageProcessingDuration.Record(
+            durationMs,
+            new KeyValuePair<string, object?>("message_type", messageType));
     }
 
     /// <summary>
@@ -199,12 +187,9 @@ public static class HeroMessagingInstrumentation
     /// </summary>
     public static void UpdateQueueSize(string queueName, int delta)
     {
-        var tags = new[]
-        {
-            new KeyValuePair<string, object?>("queue_name", queueName)
-        };
-
-        QueueSize.Add(delta, tags);
+        QueueSize.Add(
+            delta,
+            new KeyValuePair<string, object?>("queue_name", queueName));
     }
 
     /// <summary>

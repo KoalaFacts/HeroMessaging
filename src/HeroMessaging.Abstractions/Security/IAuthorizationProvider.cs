@@ -39,6 +39,8 @@ public interface IAuthorizationProvider
 /// </summary>
 public sealed class AuthorizationResult
 {
+    private static readonly AuthorizationResult CachedSuccess = new(true, null, null);
+
     /// <summary>
     /// Whether authorization succeeded
     /// </summary>
@@ -65,7 +67,7 @@ public sealed class AuthorizationResult
     /// </summary>
 
     public static AuthorizationResult Success()
-        => new(true, null, null);
+        => CachedSuccess;
     /// <summary>
     /// Executes failure.
     /// </summary>

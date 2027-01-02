@@ -22,11 +22,14 @@ using HeroMessaging.Idempotency;
 using HeroMessaging.Idempotency.Decorators;
 using HeroMessaging.Idempotency.Storage;
 using HeroMessaging.Orchestration;
+using HeroMessaging.Policies;
 using HeroMessaging.Processing;
 using HeroMessaging.Processing.Decorators;
+using HeroMessaging.Resilience;
 using HeroMessaging.Scheduling;
 using HeroMessaging.Storage;
 using HeroMessaging.Transport.InMemory;
+using HeroMessaging.Utilities;
 using HeroMessaging.Validation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -946,6 +949,117 @@ public sealed class ZeroAllocationHotPathTests
         Assert.NotNull(state);
         Assert.Equal(expected, state.MessageId);
         Assert.Equal(expected, state.CorrelationId);
+    }
+
+    [Fact]
+    public void TokenBucketRateLimiter_SyncAcquireAndReject_AllocatesZeroBytes_AndEnforcesMaxScopedKeys()
+    {
+        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var limiter = new TokenBucketRateLimiter(new TokenBucketOptions
+        {
+            Capacity = 10_000,
+            RefillRate = 1.0,
+            Behavior = RateLimitBehavior.Reject,
+            EnableScoping = true,
+            MaxScopedKeys = 3
+        }, timeProvider);
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(limiter.AcquireAsync(null, 1, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            Assert.True(limiter.AcquireAsync(null, 1, CancellationToken.None).IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+
+        using var rejectLimiter = new TokenBucketRateLimiter(new TokenBucketOptions
+        {
+            Capacity = 1,
+            RefillRate = 0.001,
+            Behavior = RateLimitBehavior.Reject
+        }, timeProvider);
+        Assert.True(rejectLimiter.AcquireAsync(null, 1, CancellationToken.None).IsCompletedSuccessfully);
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(rejectLimiter.AcquireAsync(null, 1, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            Assert.True(rejectLimiter.AcquireAsync(null, 1, CancellationToken.None).IsCompletedSuccessfully);
+        }
+        allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+
+        for (var i = 0; i < 5; i++)
+        {
+            timeProvider.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(limiter.AcquireAsync($"tenant-{i}", 1, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        Assert.Equal(3, limiter.ScopedBucketCount);
+    }
+
+    [Fact]
+    public void ConnectionHealthMetrics_RecordSuccessAndAverage_AllocatesZeroBytes_AndBoundsMemory()
+    {
+        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var monitor = new ConnectionHealthMonitor(NullLogger<ConnectionHealthMonitor>.Instance, timeProvider);
+        var metrics = monitor.GetMetrics("db");
+        var duration = TimeSpan.FromMilliseconds(10);
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            metrics.RecordSuccess(duration);
+            _ = metrics.AverageResponseTime;
+            _ = monitor.GetOverallHealth();
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            metrics.RecordSuccess(duration);
+            _ = metrics.AverageResponseTime;
+            _ = monitor.GetOverallHealth();
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+
+        var totalToRecord = ConnectionHealthMetrics.MaxRecentSamples + 500;
+        var bounded = new ConnectionHealthMetrics(timeProvider);
+        for (var i = 0; i < totalToRecord; i++)
+        {
+            bounded.RecordSuccess(TimeSpan.FromMilliseconds(20));
+        }
+
+        Assert.Equal(ConnectionHealthMetrics.MaxRecentSamples, bounded.RecentSampleCount);
+        Assert.Equal(TimeSpan.FromMilliseconds(20), bounded.AverageResponseTime);
+        Assert.Equal(totalToRecord, bounded.TotalRequests);
+    }
+
+    [Fact]
+    public void DefaultJsonSerializer_LargeStringDeserialize_AndWriterReuse_WorkAccurately()
+    {
+        var serializer = new DefaultJsonSerializer(new DefaultBufferPoolManager());
+        var payload = new LargeJsonPayload { Text = new string('a', 2048) };
+        var json = serializer.SerializeToString(payload);
+        var expectedBytes = serializer.GetJsonByteCount(payload);
+
+        var decoded = serializer.DeserializeFromString<LargeJsonPayload>(json);
+        Assert.NotNull(decoded);
+        Assert.Equal(payload.Text, decoded.Text);
+        Assert.Equal(System.Text.Encoding.UTF8.GetByteCount(json), expectedBytes);
+    }
+
+    private sealed class LargeJsonPayload
+    {
+        public string Text { get; set; } = string.Empty;
     }
 
     private sealed class ValidPingMessage : IMessage

@@ -71,11 +71,6 @@ public static class TraceContextPropagator
     /// <returns>ActivityContext with extracted trace information, or default if no valid context found</returns>
     public static ActivityContext Extract(TransportEnvelope envelope)
     {
-        if (!envelope.HasHeader(TraceParentHeaderName))
-        {
-            return default;
-        }
-
         var traceParent = ReadTextHeader(envelope, TraceParentHeaderName);
         if (traceParent is null || traceParent.Length == 0)
         {
@@ -134,62 +129,82 @@ public static class TraceContextPropagator
         spanId = default;
         traceFlags = ActivityTraceFlags.None;
 
-        // Format: 00-{trace-id}-{span-id}-{trace-flags}
-        var parts = traceParent.Split('-');
-        if (parts.Length != 4)
+        // Format: 00-{trace-id(32)}-{span-id(16)}-{trace-flags(2)} = 55 chars
+        var span = traceParent.AsSpan();
+        if (span.Length != 55
+            || span[0] != '0'
+            || span[1] != '0'
+            || span[2] != '-'
+            || span[35] != '-'
+            || span[52] != '-')
         {
             return false;
         }
 
-        // Validate version
-        if (parts[0] != Version)
+        if (!TryParseHexByte(span[53], span[54], out var flagsByte))
         {
             return false;
         }
 
-        // Parse trace ID
-        if (parts[1].Length != TraceIdLength)
+        var traceIdSpan = span.Slice(3, TraceIdLength);
+        var spanIdSpan = span.Slice(36, SpanIdLength);
+        if (!IsValidNonZeroLowerHex(traceIdSpan) || !IsValidNonZeroLowerHex(spanIdSpan))
         {
             return false;
         }
 
-        try
-        {
-            traceId = ActivityTraceId.CreateFromString(parts[1].AsSpan());
-        }
-        catch
-        {
-            return false;
-        }
-
-        // Parse span ID
-        if (parts[2].Length != SpanIdLength)
-        {
-            return false;
-        }
-
-        try
-        {
-            spanId = ActivitySpanId.CreateFromString(parts[2].AsSpan());
-        }
-        catch
-        {
-            return false;
-        }
-
-        // Parse trace flags
-        if (parts[3].Length != 2)
-        {
-            return false;
-        }
-
-        if (!byte.TryParse(parts[3], System.Globalization.NumberStyles.HexNumber, null, out var flagsByte))
-        {
-            return false;
-        }
+        traceId = ActivityTraceId.CreateFromString(traceIdSpan);
+        spanId = ActivitySpanId.CreateFromString(spanIdSpan);
 
         traceFlags = (ActivityTraceFlags)flagsByte;
-
         return true;
+    }
+
+    private static bool IsValidNonZeroLowerHex(ReadOnlySpan<char> value)
+    {
+        var hasNonZero = false;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if ((uint)(c - '0') <= 9)
+            {
+                if (c != '0')
+                {
+                    hasNonZero = true;
+                }
+            }
+            else if ((uint)(c - 'a') <= 5)
+            {
+                hasNonZero = true;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return hasNonZero;
+    }
+
+    private static bool TryParseHexByte(char high, char low, out byte value)
+    {
+        var hi = ParseHexNibble(high);
+        var lo = ParseHexNibble(low);
+        if (hi < 0 || lo < 0)
+        {
+            value = 0;
+            return false;
+        }
+
+        value = (byte)((hi << 4) | lo);
+        return true;
+    }
+
+    private static int ParseHexNibble(char c)
+    {
+        if ((uint)(c - '0') <= 9) return c - '0';
+        if ((uint)(c - 'a') <= 5) return c - 'a' + 10;
+        if ((uint)(c - 'A') <= 5) return c - 'A' + 10;
+        return -1;
     }
 }

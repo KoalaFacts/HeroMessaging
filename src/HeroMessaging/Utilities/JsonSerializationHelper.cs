@@ -21,6 +21,7 @@ namespace HeroMessaging.Utilities;
 public sealed class DefaultJsonSerializer : IJsonSerializer
 {
     private readonly DefaultBufferPoolManager _bufferPool;
+    private Utf8JsonWriter? _cachedWriter;
 #if NET8_0_OR_GREATER
     private readonly JsonSerializerOptions _defaultOptions;
     private readonly IJsonTypeInfoResolver _defaultResolver;
@@ -90,6 +91,45 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     }
 #endif
 
+    private Utf8JsonWriter RentWriter(IBufferWriter<byte> bufferWriter, JsonSerializerOptions? options, out bool canReuse)
+    {
+        canReuse = options?.WriteIndented != true && options?.Encoder is null;
+        if (canReuse)
+        {
+            var cached = Interlocked.Exchange(ref _cachedWriter, null);
+            if (cached is not null)
+            {
+                cached.Reset(bufferWriter);
+                return cached;
+            }
+
+            return new Utf8JsonWriter(bufferWriter);
+        }
+
+        var writerOptions = new JsonWriterOptions
+        {
+            Indented = options?.WriteIndented ?? false,
+            Encoder = options?.Encoder
+        };
+        return new Utf8JsonWriter(bufferWriter, writerOptions);
+    }
+
+    private void ReturnWriter(Utf8JsonWriter writer, bool canReuse)
+    {
+        if (canReuse)
+        {
+            writer.Reset();
+            var previous = Interlocked.CompareExchange(ref _cachedWriter, writer, null);
+            if (previous is not null)
+            {
+                writer.Dispose();
+            }
+            return;
+        }
+
+        writer.Dispose();
+    }
+
     /// <summary>
     /// Serializes an object to JSON and returns the UTF-8 string.
     /// Uses ArrayBufferWriter for zero-allocation byte generation.
@@ -98,13 +138,9 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     {
         using var bufferWriter = new PooledByteBufferWriter();
 
-        var writerOptions = new JsonWriterOptions
-        {
-            Indented = options?.WriteIndented ?? false,
-            Encoder = options?.Encoder
-        };
-
-        using (var writer = new Utf8JsonWriter(bufferWriter, writerOptions))
+        var writer = RentWriter(bufferWriter, options, out var canReuse);
+        var succeeded = false;
+        try
         {
 #if NET8_0_OR_GREATER
             var resolved = ResolveOptions(options);
@@ -112,6 +148,15 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 #else
             JsonSerializer.Serialize(writer, value, value.GetType(), options);
 #endif
+            writer.Flush();
+            succeeded = true;
+        }
+        finally
+        {
+            if (succeeded)
+                ReturnWriter(writer, canReuse);
+            else
+                writer.Dispose();
         }
 
         // Convert UTF-8 bytes to string
@@ -131,13 +176,9 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     {
         using var bufferWriter = new PooledByteBufferWriter();
 
-        var writerOptions = new JsonWriterOptions
-        {
-            Indented = options?.WriteIndented ?? false,
-            Encoder = options?.Encoder
-        };
-
-        using (var writer = new Utf8JsonWriter(bufferWriter, writerOptions))
+        var writer = RentWriter(bufferWriter, options, out var canReuse);
+        var succeeded = false;
+        try
         {
 #if NET8_0_OR_GREATER
             var resolved = ResolveOptions(options);
@@ -146,6 +187,15 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 #else
             JsonSerializer.Serialize(writer, value, options);
 #endif
+            writer.Flush();
+            succeeded = true;
+        }
+        finally
+        {
+            if (succeeded)
+                ReturnWriter(writer, canReuse);
+            else
+                writer.Dispose();
         }
 
         // Convert UTF-8 bytes to string
@@ -165,13 +215,9 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     {
         using var bufferWriter = new PooledByteBufferWriter();
 
-        var writerOptions = new JsonWriterOptions
-        {
-            Indented = options?.WriteIndented ?? false,
-            Encoder = options?.Encoder
-        };
-
-        using (var writer = new Utf8JsonWriter(bufferWriter, writerOptions))
+        var writer = RentWriter(bufferWriter, options, out var canReuse);
+        var succeeded = false;
+        try
         {
 #if NET8_0_OR_GREATER
             var resolved = ResolveOptions(options);
@@ -180,6 +226,15 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 #else
             JsonSerializer.Serialize(writer, value, type, options);
 #endif
+            writer.Flush();
+            succeeded = true;
+        }
+        finally
+        {
+            if (succeeded)
+                ReturnWriter(writer, canReuse);
+            else
+                writer.Dispose();
         }
 
         // Convert UTF-8 bytes to string
@@ -252,10 +307,15 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
         {
             // Use pooled buffer for larger JSON
             using var pooledBuffer = _bufferPool.Rent(maxByteCount);
+#if NETSTANDARD2_0
             var utf8Bytes = Encoding.UTF8.GetBytes(json);
             utf8Bytes.CopyTo(pooledBuffer.Span);
+            var bytesWritten = utf8Bytes.Length;
+#else
+            var bytesWritten = Encoding.UTF8.GetBytes(json, pooledBuffer.Span);
+#endif
 
-            var reader = new Utf8JsonReader(pooledBuffer.Span[..utf8Bytes.Length]);
+            var reader = new Utf8JsonReader(pooledBuffer.Span[..bytesWritten]);
 #if NET8_0_OR_GREATER
             var resolved = ResolveOptions(options);
             var typeInfo = (JsonTypeInfo<T>)resolved.GetTypeInfo(typeof(T));
@@ -301,10 +361,15 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
         {
             // Use pooled buffer for larger JSON
             using var pooledBuffer = _bufferPool.Rent(maxByteCount);
+#if NETSTANDARD2_0
             var utf8Bytes = Encoding.UTF8.GetBytes(json);
             utf8Bytes.CopyTo(pooledBuffer.Span);
+            var bytesWritten = utf8Bytes.Length;
+#else
+            var bytesWritten = Encoding.UTF8.GetBytes(json, pooledBuffer.Span);
+#endif
 
-            var reader = new Utf8JsonReader(pooledBuffer.Span[..utf8Bytes.Length]);
+            var reader = new Utf8JsonReader(pooledBuffer.Span[..bytesWritten]);
 #if NET8_0_OR_GREATER
             var resolved = ResolveOptions(options);
             return JsonSerializer.Deserialize(ref reader, resolved.GetTypeInfo(type));
@@ -322,13 +387,9 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
     {
         using var bufferWriter = new PooledByteBufferWriter();
 
-        var writerOptions = new JsonWriterOptions
-        {
-            Indented = options?.WriteIndented ?? false,
-            Encoder = options?.Encoder
-        };
-
-        using (var writer = new Utf8JsonWriter(bufferWriter, writerOptions))
+        var writer = RentWriter(bufferWriter, options, out var canReuse);
+        var succeeded = false;
+        try
         {
 #if NET8_0_OR_GREATER
             var resolved = ResolveOptions(options);
@@ -337,6 +398,15 @@ public sealed class DefaultJsonSerializer : IJsonSerializer
 #else
             JsonSerializer.Serialize(writer, value, options);
 #endif
+            writer.Flush();
+            succeeded = true;
+        }
+        finally
+        {
+            if (succeeded)
+                ReturnWriter(writer, canReuse);
+            else
+                writer.Dispose();
         }
 
         return bufferWriter.WrittenCount;

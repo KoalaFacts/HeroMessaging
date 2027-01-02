@@ -35,60 +35,107 @@ public class GZipCompressionProvider : ICompressionProvider
         _maxDecompressedSize = maxDecompressedSize > 0 ? maxDecompressedSize : DefaultMaxDecompressedSize;
     }
 
+    private static readonly ValueTask<byte[]> EmptyBytesTask = new([]);
+
+    private static ValueTask<byte[]> FromException(Exception exception) =>
+#if NET5_0_OR_GREATER
+        ValueTask.FromException<byte[]>(exception);
+#else
+        new(Task.FromException<byte[]>(exception));
+#endif
+
     /// <inheritdoc />
-    public async ValueTask<byte[]> CompressAsync(
+    public ValueTask<byte[]> CompressAsync(
         byte[] data,
         CompressionLevel level,
         CancellationToken cancellationToken = default)
     {
         if (data == null || data.Length == 0)
         {
-            return [];
+            return EmptyBytesTask;
         }
 
-        var initialCapacity = Math.Min(Math.Max(data.Length / 2, 256), 65536);
-        using var output = new PooledBufferStream(initialCapacity);
-
-        var gzipLevel = MapCompressionLevel(level);
-
-        using (var gzip = new GZipStream(output, gzipLevel, leaveOpen: true))
+        try
         {
-#if NETSTANDARD2_0
-            await gzip.WriteAsync(data, 0, data.Length, cancellationToken).ConfigureAwait(false);
-#else
-            await gzip.WriteAsync(data, cancellationToken).ConfigureAwait(false);
-#endif
-        }
+            cancellationToken.ThrowIfCancellationRequested();
 
-        return output.WrittenSpan.ToArray();
+            var initialCapacity = Math.Min(Math.Max(data.Length / 2, 256), 65536);
+            using var output = new PooledBufferStream(initialCapacity);
+
+            var gzipLevel = MapCompressionLevel(level);
+
+            using (var gzip = new GZipStream(output, gzipLevel, leaveOpen: true))
+            {
+                gzip.Write(data, 0, data.Length);
+            }
+
+            return new ValueTask<byte[]>(output.WrittenSpan.ToArray());
+        }
+        catch (Exception ex)
+        {
+            return FromException(ex);
+        }
     }
 
     /// <inheritdoc />
-    public async ValueTask<byte[]> DecompressAsync(
+    public ValueTask<byte[]> DecompressAsync(
         byte[] data,
         CancellationToken cancellationToken = default)
     {
         if (data == null || data.Length == 0)
         {
-            return [];
+            return EmptyBytesTask;
         }
 
-        using var input = new MemoryStream(data, writable: false);
-        var initialCapacity = (int)Math.Min(Math.Max(data.Length * 2L, 256L), Math.Min(_maxDecompressedSize, 65536));
-        using var output = new PooledByteBufferWriter(initialCapacity);
-        using var gzip = new GZipStream(input, CompressionMode.Decompress);
-
-        long totalBytesRead = 0;
-
-#if NETSTANDARD2_0
-        var bufferSize = Math.Min(81920, _maxDecompressedSize == int.MaxValue ? int.MaxValue : _maxDecompressedSize + 1);
-        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            using var input = new MemoryStream(data, writable: false);
+            var initialCapacity = (int)Math.Min(Math.Max(data.Length * 2L, 256L), Math.Min(_maxDecompressedSize, 65536));
+            using var output = new PooledByteBufferWriter(initialCapacity);
+            using var gzip = new GZipStream(input, CompressionMode.Decompress);
+
+            long totalBytesRead = 0;
+
+#if NETSTANDARD2_0
+            var bufferSize = Math.Min(81920, _maxDecompressedSize == int.MaxValue ? int.MaxValue : _maxDecompressedSize + 1);
+            var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+            try
+            {
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var maxRead = (int)Math.Min(bufferSize, (_maxDecompressedSize - totalBytesRead) + 1L);
+                    var bytesRead = gzip.Read(buffer, 0, maxRead);
+                    if (bytesRead <= 0)
+                    {
+                        break;
+                    }
+
+                    totalBytesRead += bytesRead;
+                    if (totalBytesRead > _maxDecompressedSize)
+                    {
+                        throw new InvalidOperationException(
+                            $"Decompressed data exceeds maximum allowed size of {_maxDecompressedSize} bytes. " +
+                            "This may indicate a decompression bomb attack.");
+                    }
+
+                    buffer.AsSpan(0, bytesRead).CopyTo(output.GetSpan(bytesRead));
+                    output.Advance(bytesRead);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            }
+#else
             while (true)
             {
-                var maxRead = (int)Math.Min(bufferSize, (_maxDecompressedSize - totalBytesRead) + 1L);
-                var bytesRead = await gzip.ReadAsync(buffer, 0, maxRead, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                var chunkSize = (int)Math.Min(16384L, (_maxDecompressedSize - totalBytesRead) + 1L);
+                var span = output.GetSpan(chunkSize)[..chunkSize];
+                var bytesRead = gzip.Read(span);
                 if (bytesRead <= 0)
                 {
                     break;
@@ -102,38 +149,16 @@ public class GZipCompressionProvider : ICompressionProvider
                         "This may indicate a decompression bomb attack.");
                 }
 
-                buffer.AsSpan(0, bytesRead).CopyTo(output.GetSpan(bytesRead));
                 output.Advance(bytesRead);
             }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
-        }
-#else
-        while (true)
-        {
-            var chunkSize = (int)Math.Min(16384L, (_maxDecompressedSize - totalBytesRead) + 1L);
-            var memory = output.GetMemory(chunkSize)[..chunkSize];
-            var bytesRead = await gzip.ReadAsync(memory, cancellationToken).ConfigureAwait(false);
-            if (bytesRead <= 0)
-            {
-                break;
-            }
-
-            totalBytesRead += bytesRead;
-            if (totalBytesRead > _maxDecompressedSize)
-            {
-                throw new InvalidOperationException(
-                    $"Decompressed data exceeds maximum allowed size of {_maxDecompressedSize} bytes. " +
-                    "This may indicate a decompression bomb attack.");
-            }
-
-            output.Advance(bytesRead);
-        }
 #endif
 
-        return output.WrittenSpan.ToArray();
+            return new ValueTask<byte[]>(output.WrittenSpan.ToArray());
+        }
+        catch (Exception ex)
+        {
+            return FromException(ex);
+        }
     }
 
     /// <inheritdoc />
@@ -141,6 +166,37 @@ public class GZipCompressionProvider : ICompressionProvider
     {
         if (source.IsEmpty) return 0;
 
+        var bytesWritten = CompressCore(source, destination, level, out var tooSmall);
+        if (tooSmall)
+        {
+            throw new ArgumentException($"Destination buffer too small. Required: {bytesWritten}, Available: {destination.Length}");
+        }
+
+        return bytesWritten;
+    }
+
+    /// <inheritdoc />
+    public bool TryCompress(ReadOnlySpan<byte> source, Span<byte> destination, CompressionLevel level, out int bytesWritten)
+    {
+        if (source.IsEmpty)
+        {
+            bytesWritten = 0;
+            return true;
+        }
+
+        var written = CompressCore(source, destination, level, out var tooSmall);
+        if (tooSmall)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
+        bytesWritten = written;
+        return true;
+    }
+
+    private static int CompressCore(ReadOnlySpan<byte> source, Span<byte> destination, CompressionLevel level, out bool tooSmall)
+    {
         var gzipLevel = MapCompressionLevel(level);
 
         using var output = new PooledBufferStream(Math.Max(destination.Length, 256));
@@ -165,28 +221,13 @@ public class GZipCompressionProvider : ICompressionProvider
         var bytesWritten = output.WrittenCount;
         if (bytesWritten > destination.Length)
         {
-            throw new ArgumentException($"Destination buffer too small. Required: {bytesWritten}, Available: {destination.Length}");
+            tooSmall = true;
+            return bytesWritten;
         }
 
         output.WrittenSpan.CopyTo(destination);
+        tooSmall = false;
         return bytesWritten;
-    }
-
-    /// <inheritdoc />
-    public bool TryCompress(ReadOnlySpan<byte> source, Span<byte> destination, CompressionLevel level, out int bytesWritten)
-    {
-        try
-        {
-            bytesWritten = Compress(source, destination, level);
-            return true;
-        }
-        catch (ArgumentException)
-        {
-            // Buffer too small - expected failure case
-            bytesWritten = 0;
-            return false;
-        }
-        // Let critical exceptions (OutOfMemoryException, etc.) propagate
     }
 
     /// <inheritdoc />
@@ -202,6 +243,53 @@ public class GZipCompressionProvider : ICompressionProvider
     {
         if (source.IsEmpty) return 0;
 
+        var status = DecompressCore(source, destination, out var bytesWritten);
+        return status switch
+        {
+            DecompressStatus.Success => bytesWritten,
+            DecompressStatus.LimitExceeded => throw new InvalidOperationException(
+                $"Decompressed data exceeds maximum allowed size of {_maxDecompressedSize} bytes."),
+            _ => throw new ArgumentException("Destination buffer too small.", nameof(destination))
+        };
+    }
+
+    /// <inheritdoc />
+    public bool TryDecompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
+    {
+        if (source.IsEmpty)
+        {
+            bytesWritten = 0;
+            return true;
+        }
+
+        try
+        {
+            var status = DecompressCore(source, destination, out bytesWritten);
+            if (status != DecompressStatus.Success)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+    }
+
+    private enum DecompressStatus
+    {
+        Success,
+        BufferTooSmall,
+        LimitExceeded
+    }
+
+    private DecompressStatus DecompressCore(ReadOnlySpan<byte> source, Span<byte> destination, out int totalRead)
+    {
+        totalRead = 0;
         var inputBuffer = ArrayPool<byte>.Shared.Rent(source.Length);
         try
         {
@@ -209,7 +297,6 @@ public class GZipCompressionProvider : ICompressionProvider
             using var input = new MemoryStream(inputBuffer, 0, source.Length, writable: false);
             using var gzip = new GZipStream(input, CompressionMode.Decompress);
 
-            var totalRead = 0;
             int bytesRead;
 #if NETSTANDARD2_0
             var readBuffer = ArrayPool<byte>.Shared.Rent(Math.Min(destination.Length == 0 ? 1 : destination.Length, 81920));
@@ -234,8 +321,7 @@ public class GZipCompressionProvider : ICompressionProvider
                     totalRead += bytesRead;
                     if (totalRead > _maxDecompressedSize)
                     {
-                        throw new InvalidOperationException(
-                            $"Decompressed data exceeds maximum allowed size of {_maxDecompressedSize} bytes.");
+                        return DecompressStatus.LimitExceeded;
                     }
                 }
             }
@@ -256,52 +342,24 @@ public class GZipCompressionProvider : ICompressionProvider
                 totalRead += bytesRead;
                 if (totalRead > _maxDecompressedSize)
                 {
-                    throw new InvalidOperationException(
-                        $"Decompressed data exceeds maximum allowed size of {_maxDecompressedSize} bytes.");
+                    return DecompressStatus.LimitExceeded;
                 }
             }
 #endif
 
             if (totalRead == destination.Length && gzip.ReadByte() >= 0)
             {
-                if (totalRead >= _maxDecompressedSize)
-                {
-                    throw new InvalidOperationException(
-                        $"Decompressed data exceeds maximum allowed size of {_maxDecompressedSize} bytes.");
-                }
-
-                throw new ArgumentException("Destination buffer too small.", nameof(destination));
+                return totalRead >= _maxDecompressedSize
+                    ? DecompressStatus.LimitExceeded
+                    : DecompressStatus.BufferTooSmall;
             }
 
-            return totalRead;
+            return DecompressStatus.Success;
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(inputBuffer, clearArray: true);
         }
-    }
-
-    /// <inheritdoc />
-    public bool TryDecompress(ReadOnlySpan<byte> source, Span<byte> destination, out int bytesWritten)
-    {
-        try
-        {
-            bytesWritten = Decompress(source, destination);
-            return true;
-        }
-        catch (ArgumentException)
-        {
-            // Buffer too small - expected failure case
-            bytesWritten = 0;
-            return false;
-        }
-        catch (InvalidOperationException)
-        {
-            // Decompression bomb protection triggered - expected failure case
-            bytesWritten = 0;
-            return false;
-        }
-        // Let critical exceptions propagate
     }
 
     /// <summary>

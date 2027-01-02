@@ -16,6 +16,12 @@ public class ConnectionHealthMonitor(
     private readonly ILogger<ConnectionHealthMonitor> _logger = logger;
     private readonly ConnectionHealthOptions _options = options ?? new ConnectionHealthOptions();
     private readonly ConcurrentDictionary<string, ConnectionHealthMetrics> _metrics = new();
+#if NET9_0_OR_GREATER
+    private readonly Lock _snapshotLock = new();
+#else
+    private readonly object _snapshotLock = new();
+#endif
+    private ConnectionHealthMetrics[] _metricsSnapshot = [];
     private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
 
@@ -24,7 +30,27 @@ public class ConnectionHealthMonitor(
     /// </summary>
     public ConnectionHealthMetrics GetMetrics(string operationName)
     {
-        return _metrics.GetOrAdd(operationName, _ => new ConnectionHealthMetrics(_timeProvider));
+        if (_metrics.TryGetValue(operationName, out var existing))
+        {
+            return existing;
+        }
+
+        lock (_snapshotLock)
+        {
+            if (_metrics.TryGetValue(operationName, out existing))
+            {
+                return existing;
+            }
+
+            var created = new ConnectionHealthMetrics(_timeProvider);
+            _metrics[operationName] = created;
+            var current = _metricsSnapshot;
+            var updated = new ConnectionHealthMetrics[current.Length + 1];
+            Array.Copy(current, updated, current.Length);
+            updated[current.Length] = created;
+            Volatile.Write(ref _metricsSnapshot, updated);
+            return created;
+        }
     }
 
     /// <summary>
@@ -54,18 +80,24 @@ public class ConnectionHealthMonitor(
     /// </summary>
     public ConnectionHealthStatus GetOverallHealth()
     {
-        if (!_metrics.Any())
+        var snapshot = Volatile.Read(ref _metricsSnapshot);
+        if (snapshot.Length == 0)
             return ConnectionHealthStatus.Unknown;
 
-        var unhealthyOperations = _metrics
-            .Where(kvp => kvp.Value.IsUnhealthy(_options.UnhealthyFailureRate))
-            .ToList();
+        var unhealthyCount = 0;
+        var threshold = _options.UnhealthyFailureRate;
+        for (var i = 0; i < snapshot.Length; i++)
+        {
+            if (snapshot[i].IsUnhealthy(threshold))
+            {
+                unhealthyCount++;
+            }
+        }
 
-        if (unhealthyOperations.Count == 0)
+        if (unhealthyCount == 0)
             return ConnectionHealthStatus.Healthy;
 
-        var totalOperations = _metrics.Count;
-        var unhealthyRatio = (double)unhealthyOperations.Count / totalOperations;
+        var unhealthyRatio = (double)unhealthyCount / snapshot.Length;
 
         return unhealthyRatio > 0.5
             ? ConnectionHealthStatus.Unhealthy
@@ -134,11 +166,15 @@ public class ConnectionHealthMonitor(
 
     private void CleanupOldMetrics()
     {
+        var snapshot = Volatile.Read(ref _metricsSnapshot);
+        if (snapshot.Length == 0)
+            return;
+
         var cutoff = _timeProvider.GetUtcNow() - _options.MetricsRetention;
 
-        foreach (var metrics in _metrics.Values)
+        for (var i = 0; i < snapshot.Length; i++)
         {
-            metrics.CleanupOldData(cutoff);
+            snapshot[i].CleanupOldData(cutoff);
         }
     }
 }
@@ -148,7 +184,17 @@ public class ConnectionHealthMonitor(
 /// </summary>
 public class ConnectionHealthMetrics
 {
-    private readonly ConcurrentQueue<OperationResult> _recentResults = new();
+    internal const int MaxRecentSamples = 4096;
+
+    private readonly Sample[] _samples = new Sample[MaxRecentSamples];
+#if NET9_0_OR_GREATER
+    private readonly Lock _samplesLock = new();
+#else
+    private readonly object _samplesLock = new();
+#endif
+    private int _head;
+    private int _count;
+    private long _durationTicksSum;
     private readonly TimeProvider _timeProvider;
     private long _totalRequests;
     /// <summary>
@@ -168,19 +214,26 @@ public class ConnectionHealthMetrics
     /// Gets total requests.
     /// </summary>
 
-    public long TotalRequests => _totalRequests;
+    public long TotalRequests => Interlocked.Read(ref _totalRequests);
     /// <summary>
     /// Gets successful requests.
     /// </summary>
-    public long SuccessfulRequests => _successfulRequests;
+    public long SuccessfulRequests => Interlocked.Read(ref _successfulRequests);
     /// <summary>
     /// Gets failed requests.
     /// </summary>
-    public long FailedRequests => _failedRequests;
+    public long FailedRequests => Interlocked.Read(ref _failedRequests);
     /// <summary>
     /// Gets failure rate.
     /// </summary>
-    public double FailureRate => TotalRequests == 0 ? 0 : (double)FailedRequests / TotalRequests;
+    public double FailureRate
+    {
+        get
+        {
+            var total = TotalRequests;
+            return total == 0 ? 0 : (double)FailedRequests / total;
+        }
+    }
     /// <summary>
     /// Gets or sets last failure time.
     /// </summary>
@@ -201,12 +254,24 @@ public class ConnectionHealthMetrics
     {
         get
         {
-            var results = _recentResults.ToArray();
-            if (!results.Any()) return TimeSpan.Zero;
-
-            return TimeSpan.FromMilliseconds(results.Average(r => r.Duration.TotalMilliseconds));
+            lock (_samplesLock)
+            {
+                return _count == 0 ? TimeSpan.Zero : TimeSpan.FromTicks(_durationTicksSum / _count);
+            }
         }
     }
+
+    internal int RecentSampleCount
+    {
+        get
+        {
+            lock (_samplesLock)
+            {
+                return _count;
+            }
+        }
+    }
+
     /// <summary>
     /// Executes record success.
     /// </summary>
@@ -215,14 +280,7 @@ public class ConnectionHealthMetrics
     {
         Interlocked.Increment(ref _totalRequests);
         Interlocked.Increment(ref _successfulRequests);
-
-        _recentResults.Enqueue(new OperationResult
-        {
-            Success = true,
-            Duration = duration,
-            Timestamp = _timeProvider.GetUtcNow()
-        });
-
+        AddSample(_timeProvider.GetUtcNow().UtcTicks, duration.Ticks);
         IsCircuitBreakerOpen = false;
     }
     /// <summary>
@@ -237,15 +295,30 @@ public class ConnectionHealthMetrics
         var now = _timeProvider.GetUtcNow();
         LastFailureTime = now;
         LastFailureReason = exception.Message;
-
-        _recentResults.Enqueue(new OperationResult
-        {
-            Success = false,
-            Duration = duration,
-            Timestamp = now,
-            Exception = exception
-        });
+        AddSample(now.UtcTicks, duration.Ticks);
     }
+
+    private void AddSample(long timestampUtcTicks, long durationTicks)
+    {
+        lock (_samplesLock)
+        {
+            if (_count == MaxRecentSamples)
+            {
+                _durationTicksSum -= _samples[_head].DurationTicks;
+                _samples[_head] = new Sample(timestampUtcTicks, durationTicks);
+                _head = (_head + 1) % MaxRecentSamples;
+            }
+            else
+            {
+                var tail = (_head + _count) % MaxRecentSamples;
+                _samples[tail] = new Sample(timestampUtcTicks, durationTicks);
+                _count++;
+            }
+
+            _durationTicksSum += durationTicks;
+        }
+    }
+
     /// <summary>
     /// Executes set circuit breaker state.
     /// </summary>
@@ -268,31 +341,25 @@ public class ConnectionHealthMetrics
 
     public void CleanupOldData(DateTimeOffset cutoff)
     {
-        while (_recentResults.TryPeek(out var result) && result.Timestamp < cutoff)
+        var cutoffTicks = cutoff.UtcTicks;
+        lock (_samplesLock)
         {
-            _recentResults.TryDequeue(out _);
+            while (_count > 0 && _samples[_head].TimestampUtcTicks < cutoffTicks)
+            {
+                _durationTicksSum -= _samples[_head].DurationTicks;
+                _head = (_head + 1) % MaxRecentSamples;
+                _count--;
+            }
+
+            if (_count == 0)
+            {
+                _head = 0;
+                _durationTicksSum = 0;
+            }
         }
     }
-    /// <summary>
-    /// Represents the operation result record.
-    /// </summary>
 
-    private record OperationResult
-    {
-        /// <summary>
-        /// Gets success.
-        /// </summary>
-        public bool Success { get; init; }
-        /// <summary>
-        /// Gets duration.
-        /// </summary>
-        public TimeSpan Duration { get; init; }
-        public DateTimeOffset Timestamp { get; init; }
-        /// <summary>
-        /// Gets exception.
-        /// </summary>
-        public Exception? Exception { get; init; }
-    }
+    private readonly record struct Sample(long TimestampUtcTicks, long DurationTicks);
 }
 
 /// <summary>

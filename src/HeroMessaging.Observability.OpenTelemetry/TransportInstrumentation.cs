@@ -181,14 +181,11 @@ public static class TransportInstrumentation
         string messageType,
         double durationMs)
     {
-        var tags = new[]
-        {
+        TransportSendDuration.Record(
+            durationMs,
             new KeyValuePair<string, object?>("transport", transportName),
             new KeyValuePair<string, object?>("destination", destination),
-            new KeyValuePair<string, object?>("message_type", messageType)
-        };
-
-        TransportSendDuration.Record(durationMs, tags);
+            new KeyValuePair<string, object?>("message_type", messageType));
     }
 
     /// <summary>
@@ -200,14 +197,11 @@ public static class TransportInstrumentation
         string messageType,
         double durationMs)
     {
-        var tags = new[]
-        {
+        TransportReceiveDuration.Record(
+            durationMs,
             new KeyValuePair<string, object?>("transport", transportName),
             new KeyValuePair<string, object?>("source", source),
-            new KeyValuePair<string, object?>("message_type", messageType)
-        };
-
-        TransportReceiveDuration.Record(durationMs, tags);
+            new KeyValuePair<string, object?>("message_type", messageType));
     }
 
     /// <summary>
@@ -219,14 +213,11 @@ public static class TransportInstrumentation
         string operation,
         double durationMs)
     {
-        var tags = new[]
-        {
+        SerializationDuration.Record(
+            durationMs,
             new KeyValuePair<string, object?>("transport", transportName),
             new KeyValuePair<string, object?>("message_type", messageType),
-            new KeyValuePair<string, object?>("operation", operation)
-        };
-
-        SerializationDuration.Record(durationMs, tags);
+            new KeyValuePair<string, object?>("operation", operation));
     }
 
     /// <summary>
@@ -238,14 +229,11 @@ public static class TransportInstrumentation
         string operation,
         long sizeBytes)
     {
-        var tags = new[]
-        {
+        PayloadSize.Record(
+            sizeBytes,
             new KeyValuePair<string, object?>("transport", transportName),
             new KeyValuePair<string, object?>("message_type", messageType),
-            new KeyValuePair<string, object?>("operation", operation)
-        };
-
-        PayloadSize.Record(sizeBytes, tags);
+            new KeyValuePair<string, object?>("operation", operation));
     }
 
     /// <summary>
@@ -256,14 +244,11 @@ public static class TransportInstrumentation
         string operation,
         string status)
     {
-        var tags = new[]
-        {
+        TransportOperations.Add(
+            1,
             new KeyValuePair<string, object?>("transport", transportName),
             new KeyValuePair<string, object?>("operation", operation),
-            new KeyValuePair<string, object?>("status", status)
-        };
-
-        TransportOperations.Add(1, tags);
+            new KeyValuePair<string, object?>("status", status));
     }
 
     /// <summary>
@@ -273,13 +258,10 @@ public static class TransportInstrumentation
         string transportName,
         string status)
     {
-        var tags = new[]
-        {
+        PublisherConfirms.Add(
+            1,
             new KeyValuePair<string, object?>("transport", transportName),
-            new KeyValuePair<string, object?>("status", status)
-        };
-
-        PublisherConfirms.Add(1, tags);
+            new KeyValuePair<string, object?>("status", status));
     }
 
     /// <summary>
@@ -289,13 +271,10 @@ public static class TransportInstrumentation
         string transportName,
         string operation)
     {
-        var tags = new[]
-        {
+        Acknowledgments.Add(
+            1,
             new KeyValuePair<string, object?>("transport", transportName),
-            new KeyValuePair<string, object?>("operation", operation)
-        };
-
-        Acknowledgments.Add(1, tags);
+            new KeyValuePair<string, object?>("operation", operation));
     }
 
     /// <summary>

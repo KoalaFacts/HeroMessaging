@@ -287,7 +287,7 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
 
     private async Task DeliverScheduledMessage(Guid scheduleId)
     {
-        if (_disposed) return;
+        if (Volatile.Read(ref _disposed)) return;
 
         if (_scheduledMessages.TryGetValue(scheduleId, out var entry))
         {
@@ -312,25 +312,36 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
             {
                 entry.Timer?.Dispose();
 
-                // Clean up delivered or failed messages after a short delay.
-                // Run the wrapper with CancellationToken.None so disposal cancellation still removes the entry
-                // and releases its active-task slot cleanly.
-                TrackBackgroundTask(async () =>
+                if (Volatile.Read(ref _disposed))
                 {
-                    try
+                    _scheduledMessages.TryRemove(scheduleId, out _);
+                }
+                else
+                {
+                    // Clean up delivered or failed messages after a short delay.
+                    // Run the wrapper with CancellationToken.None so disposal cancellation still removes the entry
+                    // and releases its active-task slot cleanly.
+                    TrackBackgroundTask(async () =>
                     {
-                        await CompatibilityHelpers.DelayAsync(TimeSpan.FromSeconds(60), _timeProvider, _disposeCts.Token)
-                            .ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        // Cleanup cancelled due to disposal - remove immediately
-                    }
-                    finally
-                    {
-                        _scheduledMessages.TryRemove(scheduleId, out _);
-                    }
-                });
+                        try
+                        {
+                            await CompatibilityHelpers.DelayAsync(TimeSpan.FromSeconds(60), _timeProvider, _disposeCts.Token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            // Cleanup cancelled due to disposal - remove immediately
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            // Dispose completed before reading _disposeCts.Token - remove immediately
+                        }
+                        finally
+                        {
+                            _scheduledMessages.TryRemove(scheduleId, out _);
+                        }
+                    });
+                }
             }
         }
     }
@@ -359,7 +370,7 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
 
     private void ThrowIfDisposed()
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed))
         {
             throw new ObjectDisposedException(nameof(InMemoryScheduler));
         }
@@ -372,8 +383,8 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
     {
         lock (_disposeLock)
         {
-            if (_disposed) return;
-            _disposed = true;
+            if (Volatile.Read(ref _disposed)) return;
+            Volatile.Write(ref _disposed, true);
 
             // Cancel any pending cleanup tasks to prevent them from keeping the process alive
             _disposeCts.Cancel();

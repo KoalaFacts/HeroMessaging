@@ -20,7 +20,14 @@ public sealed class TokenBucketRateLimiter : IRateLimiter, IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly TokenBucket _globalBucket;
     private readonly ConcurrentDictionary<string, TokenBucket>? _scopedBuckets;
+#if NET9_0_OR_GREATER
+    private readonly Lock _evictionLock = new();
+#else
+    private readonly object _evictionLock = new();
+#endif
     private bool _disposed;
+
+    internal int ScopedBucketCount => _scopedBuckets?.Count ?? 0;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TokenBucketRateLimiter"/> class.
@@ -44,29 +51,40 @@ public sealed class TokenBucketRateLimiter : IRateLimiter, IDisposable
     }
 
     /// <inheritdoc />
-    public async ValueTask<RateLimitResult> AcquireAsync(
+    public ValueTask<RateLimitResult> AcquireAsync(
         string? key = null,
         int permits = 1,
         CancellationToken cancellationToken = default)
     {
-        if (_disposed)
-            throw new ObjectDisposedException(nameof(TokenBucketRateLimiter));
+        if (Volatile.Read(ref _disposed))
+            return FromException(new ObjectDisposedException(nameof(TokenBucketRateLimiter)));
 
         if (permits <= 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(permits), permits, "Permits must be positive.");
+            return FromException(new ArgumentOutOfRangeException(nameof(permits), permits, "Permits must be positive."));
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested)
+            return FromCanceled(cancellationToken);
 
         var bucket = GetBucket(key);
-        return await bucket.AcquireAsync(permits, cancellationToken);
+        return bucket.AcquireAsync(permits, cancellationToken);
     }
+
+    private static ValueTask<RateLimitResult> FromCanceled(CancellationToken cancellationToken) =>
+        FromException(new OperationCanceledException(cancellationToken));
+
+    private static ValueTask<RateLimitResult> FromException(Exception exception) =>
+#if NET5_0_OR_GREATER
+        ValueTask.FromException<RateLimitResult>(exception);
+#else
+        new(Task.FromException<RateLimitResult>(exception));
+#endif
 
     /// <inheritdoc />
     public RateLimiterStatistics GetStatistics(string? key = null)
     {
-        if (_disposed)
+        if (Volatile.Read(ref _disposed))
             throw new ObjectDisposedException(nameof(TokenBucketRateLimiter));
 
         var bucket = key != null && _scopedBuckets != null && _scopedBuckets.TryGetValue(key, out var scopedBucket)
@@ -81,16 +99,16 @@ public sealed class TokenBucketRateLimiter : IRateLimiter, IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (_disposed) return;
+        if (Volatile.Read(ref _disposed)) return;
 
-        _disposed = true;
+        Volatile.Write(ref _disposed, true);
         _globalBucket?.Dispose();
 
         if (_scopedBuckets != null)
         {
-            foreach (var bucket in _scopedBuckets.Values)
+            foreach (var kvp in _scopedBuckets)
             {
-                bucket.Dispose();
+                kvp.Value.Dispose();
             }
             _scopedBuckets.Clear();
         }
@@ -103,6 +121,43 @@ public sealed class TokenBucketRateLimiter : IRateLimiter, IDisposable
             return _globalBucket;
         }
 
-        return _scopedBuckets.GetOrAdd(key, _ => new TokenBucket(_options, _timeProvider));
+        if (_scopedBuckets.TryGetValue(key, out var existing))
+        {
+            existing.Touch();
+            return existing;
+        }
+
+        lock (_evictionLock)
+        {
+            if (_scopedBuckets.TryGetValue(key, out existing))
+            {
+                existing.Touch();
+                return existing;
+            }
+
+            while (_scopedBuckets.Count >= _options.MaxScopedKeys)
+            {
+                string? oldestKey = null;
+                var oldestTicks = long.MaxValue;
+                foreach (var kvp in _scopedBuckets)
+                {
+                    var accessTicks = kvp.Value.LastAccessTicks;
+                    if (accessTicks <= oldestTicks)
+                    {
+                        oldestTicks = accessTicks;
+                        oldestKey = kvp.Key;
+                    }
+                }
+
+                if (oldestKey is null || !_scopedBuckets.TryRemove(oldestKey, out _))
+                {
+                    break;
+                }
+            }
+
+            var created = new TokenBucket(_options, _timeProvider);
+            _scopedBuckets[key] = created;
+            return created;
+        }
     }
 }
