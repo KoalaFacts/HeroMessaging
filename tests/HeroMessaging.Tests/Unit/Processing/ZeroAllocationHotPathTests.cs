@@ -902,14 +902,16 @@ public sealed class ZeroAllocationHotPathTests
         Assert.True(result.Success);
         await handler.Delivered.WaitAsync(TimeSpan.FromSeconds(5), ct);
 
-        // Wait briefly for the delivery task's finally block to register the cleanup delay, then advance past 60s.
+        // Advance the fake clock until the post-delivery 60s cleanup timer has fired and removed the entry.
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (scheduler.ActiveBackgroundTaskCount == 0 && DateTime.UtcNow < deadline)
+        while (await scheduler.GetScheduledAsync(result.ScheduleId, ct) is not null && DateTime.UtcNow < deadline)
         {
+            timeProvider.Advance(TimeSpan.FromSeconds(61));
             await Task.Delay(5, ct);
         }
 
-        timeProvider.Advance(TimeSpan.FromSeconds(61));
+        Assert.Null(await scheduler.GetScheduledAsync(result.ScheduleId, ct));
+
         deadline = DateTime.UtcNow.AddSeconds(5);
         while (scheduler.ActiveBackgroundTaskCount > 0 && DateTime.UtcNow < deadline)
         {
