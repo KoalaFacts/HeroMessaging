@@ -95,7 +95,7 @@ public sealed class AotMetadataGeneratorTests
         Assert.Contains("resolver.Register<global::Sample.DerivedEvent>();", generated);
         Assert.Contains("resolver.Register<global::Sample.OrderCreated>();", generated);
         Assert.Contains("resolver.Register<global::Sample.PingStruct>();", generated);
-        Assert.Contains("services.AddSingleton<global::Sample.SamplePlugin>();", generated);
+        Assert.Contains("global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddEnumerable(services, global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor.Singleton<global::HeroMessaging.Abstractions.Plugins.IMessagingPlugin, global::Sample.SamplePlugin>());", generated);
         Assert.Contains("AddGeneratedAotMetadata(this global::Microsoft.Extensions.DependencyInjection.IServiceCollection services)", generated);
 
         // Excluded types
@@ -110,7 +110,8 @@ public sealed class AotMetadataGeneratorTests
         var baseIndex = generated.IndexOf("case global::Sample.BaseEvent typed:", StringComparison.Ordinal);
         Assert.True(derivedIndex > 0 && baseIndex > derivedIndex, "DerivedEvent must appear before BaseEvent in switch.");
         Assert.DoesNotContain("services.AddSingleton<global::HeroMessaging.Abstractions.Plugins.IMessagingPlugin, ", generated);
-        Assert.Contains("sp.GetRequiredService<global::Sample.SamplePlugin>()", generated);
+        Assert.DoesNotContain("services.AddSingleton<global::Sample.SamplePlugin>();", generated);
+        Assert.DoesNotContain("sp.GetRequiredService<global::Sample.SamplePlugin>()", generated);
     }
 
     [Fact]

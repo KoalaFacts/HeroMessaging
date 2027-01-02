@@ -295,8 +295,7 @@ public class AotMetadataGenerator : IIncrementalGenerator
             sb.AppendLine();
             foreach (var plugin in plugins)
             {
-                sb.AppendLine($"        services.AddSingleton<{plugin.FullyQualifiedName}>();");
-                sb.AppendLine($"        services.AddSingleton<global::HeroMessaging.Abstractions.Plugins.IMessagingPlugin>(static sp => sp.GetRequiredService<{plugin.FullyQualifiedName}>());");
+                sb.AppendLine($"        global::Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddEnumerable(services, global::Microsoft.Extensions.DependencyInjection.ServiceDescriptor.Singleton<global::HeroMessaging.Abstractions.Plugins.IMessagingPlugin, {plugin.FullyQualifiedName}>());");
             }
             sb.AppendLine("        return services;");
             sb.AppendLine("    }");
