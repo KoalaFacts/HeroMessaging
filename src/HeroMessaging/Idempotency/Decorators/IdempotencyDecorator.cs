@@ -173,6 +173,7 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
 
         if (storeTask.IsCompletedSuccessfully)
         {
+            storeTask.GetAwaiter().GetResult();
             return new ValueTask<ProcessingResult>(result);
         }
 
@@ -293,6 +294,7 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
 
             if (storeTask.IsCompletedSuccessfully)
             {
+                storeTask.GetAwaiter().GetResult();
                 if (_logger.IsEnabled(LogLevel.Debug))
                 {
                     _logger.LogDebug(
@@ -320,6 +322,7 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
 
             if (storeTask.IsCompletedSuccessfully)
             {
+                storeTask.GetAwaiter().GetResult();
                 LogStoredFailure(message.MessageId, result.Exception);
                 return default;
             }

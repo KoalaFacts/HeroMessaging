@@ -583,12 +583,13 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         var handlerType = handler.GetType();
         if (TryAcquireInlineSlot())
         {
-            var handlerCache = dispatch.GetHandlerCache(handlerType);
             var previousScope = IdempotencyCommitScope.SuspendAmbient();
+            EventTypeDispatch.HandlerDispatchCache? handlerCache = null;
             ValueTask<ProcessingResult> processTask;
             Exception? syncException = null;
             try
             {
+                handlerCache = dispatch.GetHandlerCache(handlerType);
                 var pipeline = dispatch.CachedPipeline ?? _pipelineBuilder.Build(dispatch.CoreProcessor);
                 var context = new ProcessingContext
                 {
@@ -625,7 +626,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                     ReleaseInlineSlot();
                     Interlocked.Increment(ref _publishedCount);
                     Interlocked.Exchange(ref _registeredHandlers, 1);
-                    return Task.FromResult(new EventPublishReceipt(messageId, handlerCache.SingleSuccessReceiptList, success: true));
+                    return Task.FromResult(new EventPublishReceipt(messageId, handlerCache!.SingleSuccessReceiptList, success: true));
                 }
 
                 var receipt = FinishInlineWithPipeline(dispatch, handlerType, result);

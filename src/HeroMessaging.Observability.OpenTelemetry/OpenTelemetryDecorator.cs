@@ -21,6 +21,9 @@ public class OpenTelemetryDecorator(IMessageProcessor inner, TimeProvider timePr
         var messageType = message.GetType().Name;
         var startTime = _timeProvider.GetTimestamp();
 
+        // Capture caller Activity so we restore ExecutionContext across sync and async exits.
+        var previousActivity = Activity.Current;
+
         // Start OpenTelemetry activity for message processing
         var activity = HeroMessagingInstrumentation.StartProcessActivity(message, context.Component);
 
@@ -42,20 +45,25 @@ public class OpenTelemetryDecorator(IMessageProcessor inner, TimeProvider timePr
                 RecordException(activity, messageType, startTime, ex);
             }
 
+            Activity.Current = previousActivity;
             throw;
         }
 
         if (pending.IsCompletedSuccessfully)
         {
+            var result = pending.Result;
             using (activity)
             {
-                RecordOutcome(activity, messageType, startTime, pending.Result);
+                RecordOutcome(activity, messageType, startTime, result);
             }
 
-            return pending;
+            Activity.Current = previousActivity;
+            return new ValueTask<ProcessingResult>(result);
         }
 
-        return CompleteAsync(pending, activity, messageType, startTime);
+        var continuation = CompleteAsync(pending, activity, messageType, startTime);
+        Activity.Current = previousActivity;
+        return continuation;
     }
 
     private async ValueTask<ProcessingResult> CompleteAsync(

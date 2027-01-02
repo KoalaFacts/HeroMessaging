@@ -41,7 +41,7 @@ public class ErrorHandlingDecorator(
             var result = firstAttempt.Result;
             if (result.Success || result.Exception == null)
             {
-                return firstAttempt;
+                return new ValueTask<ProcessingResult>(result);
             }
 
             return HandleFailureAndContinueAsync(message, context, result.Exception, retryCount: 0, cancellationToken);

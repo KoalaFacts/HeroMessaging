@@ -44,8 +44,9 @@ public class MetricsDecorator(IMessageProcessor inner, IMetricsCollector metrics
 
         if (pending.IsCompletedSuccessfully)
         {
-            RecordOutcome(names, context, startTime, pending.Result);
-            return pending;
+            var result = pending.Result;
+            RecordOutcome(names, context, startTime, result);
+            return new ValueTask<ProcessingResult>(result);
         }
 
         return CompleteAsync(pending, names, context, startTime);

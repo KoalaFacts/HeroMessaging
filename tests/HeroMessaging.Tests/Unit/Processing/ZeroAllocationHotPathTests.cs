@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Threading.Tasks.Sources;
 using HeroMessaging.Abstractions.Commands;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.ErrorHandling;
@@ -663,6 +664,89 @@ public sealed class ZeroAllocationHotPathTests
         Assert.True(second.Success);
         Assert.Same(first.Handlers, second.Handlers);
         Assert.Same(first.Handlers[0], second.Handlers[0]);
+    }
+
+    [Fact]
+    public async Task Decorators_DoNotDoubleConsumePooledValueTaskSourceOnSyncSuccess()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var message = new PingEvent();
+        var context = new ProcessingContext("Test");
+        var pooledInner = new SingleUseValueTaskProcessor();
+
+        var metrics = new MetricsDecorator(pooledInner, new InMemoryMetricsCollector(), TimeProvider.System);
+        var breaker = new CircuitBreakerDecorator(pooledInner, NullLogger<CircuitBreakerDecorator>.Instance, TimeProvider.System);
+        var errors = new ErrorHandlingDecorator(pooledInner, new NoOpErrorHandler(), NullLogger<ErrorHandlingDecorator>.Instance, TimeProvider.System);
+
+        Assert.True((await metrics.ProcessAsync(message, context, ct)).Success);
+        Assert.Equal(1, pooledInner.GetResultCalls);
+        Assert.True((await breaker.ProcessAsync(message, context, ct)).Success);
+        Assert.Equal(2, pooledInner.GetResultCalls);
+        Assert.True((await errors.ProcessAsync(message, context, ct)).Success);
+        Assert.Equal(3, pooledInner.GetResultCalls);
+
+        var pooledStore = new SingleUseStore();
+        var idempotency = new IdempotencyDecorator(
+            new SyncSuccessProcessor(),
+            pooledStore,
+            new FixedKeyIdempotencyPolicy("pooled-key"),
+            NullLogger<IdempotencyDecorator>.Instance,
+            TimeProvider.System);
+        Assert.True((await idempotency.ProcessAsync(message, context, ct)).Success);
+        Assert.Equal(1, pooledStore.StoreSuccessGetResultCalls);
+    }
+
+    private sealed class SingleUseValueTaskProcessor : IMessageProcessor, IValueTaskSource<ProcessingResult>
+    {
+        private short _version;
+        private bool _consumed;
+        public int GetResultCalls { get; private set; }
+
+        public ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
+        {
+            _version++;
+            _consumed = false;
+            return new ValueTask<ProcessingResult>(this, _version);
+        }
+
+        public ProcessingResult GetResult(short token)
+        {
+            if (_consumed || token != _version) throw new InvalidOperationException("IValueTaskSource double-consumed!");
+            _consumed = true;
+            GetResultCalls++;
+            return ProcessingResult.Successful();
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => token == _version ? ValueTaskSourceStatus.Succeeded : ValueTaskSourceStatus.Faulted;
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => continuation(state);
+    }
+
+    private sealed class SingleUseStore : IIdempotencyStore, IValueTaskSource
+    {
+        private short _version;
+        private bool _consumed;
+        public int StoreSuccessGetResultCalls { get; private set; }
+
+        public ValueTask<IdempotencyResponse?> GetAsync(string idempotencyKey, CancellationToken cancellationToken = default) => default;
+        public ValueTask StoreSuccessAsync(string idempotencyKey, object? result, TimeSpan ttl, CancellationToken cancellationToken = default)
+        {
+            _version++;
+            _consumed = false;
+            return new ValueTask(this, _version);
+        }
+        public ValueTask StoreFailureAsync(string idempotencyKey, Exception exception, TimeSpan ttl, CancellationToken cancellationToken = default) => default;
+        public ValueTask<bool> ExistsAsync(string idempotencyKey, CancellationToken cancellationToken = default) => new(false);
+        public ValueTask<int> CleanupExpiredAsync(CancellationToken cancellationToken = default) => new(0);
+
+        public void GetResult(short token)
+        {
+            if (_consumed || token != _version) throw new InvalidOperationException("IValueTaskSource double-consumed!");
+            _consumed = true;
+            StoreSuccessGetResultCalls++;
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => token == _version ? ValueTaskSourceStatus.Succeeded : ValueTaskSourceStatus.Faulted;
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => continuation(state);
     }
 
     private sealed class SyncSuccessProcessor : IMessageProcessor

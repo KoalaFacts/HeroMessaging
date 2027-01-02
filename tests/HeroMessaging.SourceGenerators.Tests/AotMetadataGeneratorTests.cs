@@ -136,6 +136,14 @@ public sealed class AotMetadataGeneratorTests
             {
                 public sealed class NestedInGeneric : IMessage { }
             }
+            public ref struct RefStructMessage : IMessage
+            {
+                public System.Guid MessageId => System.Guid.Empty;
+                public System.DateTimeOffset Timestamp => System.DateTimeOffset.UnixEpoch;
+                public string? CorrelationId => null;
+                public string? CausationId => null;
+                public System.Collections.Generic.Dictionary<string, object>? Metadata => null;
+            }
             public sealed class GlobalMessage : IMessage { }
             """;
 
@@ -146,6 +154,7 @@ public sealed class AotMetadataGeneratorTests
 
         Assert.DoesNotContain(outputDiagnostics, d => d.Severity >= DiagnosticSeverity.Warning);
         Assert.DoesNotContain("NestedInGeneric", generated);
+        Assert.DoesNotContain("RefStructMessage", generated);
         Assert.Contains("resolver.Register<global::GlobalMessage>();", generated);
         Assert.Contains("namespace @namespace.@class._0test", generated);
     }

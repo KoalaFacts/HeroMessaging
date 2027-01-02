@@ -61,8 +61,9 @@ public class CircuitBreakerDecorator : MessageProcessorDecorator
 
         if (pending.IsCompletedSuccessfully)
         {
-            RecordOutcome(pending.Result);
-            return pending;
+            var result = pending.Result;
+            RecordOutcome(result);
+            return new ValueTask<ProcessingResult>(result);
         }
 
         return CompleteAsync(pending);
@@ -169,7 +170,7 @@ internal class CircuitBreakerState(CircuitBreakerOptions options, TimeProvider t
 
     private readonly CircuitBreakerOptions _options = options;
     private readonly TimeProvider _timeProvider = timeProvider;
-    private readonly long _bucketTicks = Math.Max(1L, options.SamplingDuration.Ticks / BucketCount);
+    private readonly long _bucketTicks = Math.Max(1L, (options.SamplingDuration.Ticks + BucketCount - 1) / BucketCount);
     private readonly WindowBucket[] _buckets = CreateEmptyBuckets();
     private DateTimeOffset _lastStateChange = timeProvider.GetUtcNow();
     private int _halfOpenSuccesses;
@@ -213,10 +214,9 @@ internal class CircuitBreakerState(CircuitBreakerOptions options, TimeProvider t
 
     public void RecordSuccess()
     {
-        var now = _timeProvider.GetUtcNow();
-
         lock (_stateLock)
         {
+            var now = _timeProvider.GetUtcNow();
             RecordBucket(now, success: true);
             StateChanged = false;
 
@@ -233,10 +233,9 @@ internal class CircuitBreakerState(CircuitBreakerOptions options, TimeProvider t
 
     public void RecordFailure()
     {
-        var now = _timeProvider.GetUtcNow();
-
         lock (_stateLock)
         {
+            var now = _timeProvider.GetUtcNow();
             RecordBucket(now, success: false);
             StateChanged = false;
 
