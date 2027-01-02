@@ -10,6 +10,9 @@ namespace HeroMessaging.Storage;
 
 public class InMemoryInboxStorage : IInboxStorage
 {
+    private static readonly Task<IEnumerable<InboxEntry>> EmptyEntriesTask = Task.FromResult<IEnumerable<InboxEntry>>(Array.Empty<InboxEntry>());
+    private static readonly Task<long> ZeroTask = Task.FromResult(0L);
+
     /// <summary>
     /// Represents entries.
     /// </summary>
@@ -113,11 +116,13 @@ public class InMemoryInboxStorage : IInboxStorage
 
     public Task<IEnumerable<InboxEntry>> GetPendingAsync(InboxQuery query, CancellationToken cancellationToken = default)
     {
-        var pending = _entries.Values.AsEnumerable();
-
-        if (query.Status.HasValue)
+        if (query.Limit <= 0 || _entries.IsEmpty)
         {
-            var status = query.Status.Value switch
+            return EmptyEntriesTask;
+        }
+
+        var status = query.Status.HasValue
+            ? query.Status.Value switch
             {
                 InboxStatus.Pending => InboxStatus.Pending,
                 InboxStatus.Processing => InboxStatus.Processing,
@@ -125,29 +130,47 @@ public class InMemoryInboxStorage : IInboxStorage
                 InboxStatus.Failed => InboxStatus.Failed,
                 InboxStatus.Duplicate => InboxStatus.Duplicate,
                 _ => InboxStatus.Pending
-            };
-            pending = pending.Where(e => e.Status == status);
-        }
-        else
+            }
+            : InboxStatus.Pending;
+
+        List<InboxEntry>? matches = null;
+        foreach (var kvp in _entries)
         {
-            pending = pending.Where(e => e.Status == InboxStatus.Pending);
+            var entry = kvp.Value;
+            if (entry.Status != status)
+            {
+                continue;
+            }
+
+            if (query.OlderThan.HasValue && entry.ReceivedAt >= query.OlderThan.Value)
+            {
+                continue;
+            }
+
+            if (query.NewerThan.HasValue && entry.ReceivedAt <= query.NewerThan.Value)
+            {
+                continue;
+            }
+
+            (matches ??= []).Add(entry);
         }
 
-        if (query.OlderThan.HasValue)
+        if (matches is null)
         {
-            pending = pending.Where(e => e.ReceivedAt < query.OlderThan.Value);
+            return EmptyEntriesTask;
         }
 
-        if (query.NewerThan.HasValue)
+        if (matches.Count > 1)
         {
-            pending = pending.Where(e => e.ReceivedAt > query.NewerThan.Value);
+            matches.Sort(static (left, right) => left.ReceivedAt.CompareTo(right.ReceivedAt));
         }
 
-        pending = pending
-            .OrderBy(e => e.ReceivedAt)
-            .Take(query.Limit);
+        if (matches.Count > query.Limit)
+        {
+            matches.RemoveRange(query.Limit, matches.Count - query.Limit);
+        }
 
-        return Task.FromResult(pending);
+        return Task.FromResult<IEnumerable<InboxEntry>>(matches);
     }
     /// <summary>
     /// Executes get unprocessed async.
@@ -155,12 +178,37 @@ public class InMemoryInboxStorage : IInboxStorage
 
     public Task<IEnumerable<InboxEntry>> GetUnprocessedAsync(int limit = 100, CancellationToken cancellationToken = default)
     {
-        var unprocessed = _entries.Values
-            .Where(e => e.Status == InboxStatus.Pending)
-            .OrderBy(e => e.ReceivedAt)
-            .Take(limit);
+        if (limit <= 0 || _entries.IsEmpty)
+        {
+            return EmptyEntriesTask;
+        }
 
-        return Task.FromResult(unprocessed);
+        List<InboxEntry>? matches = null;
+        foreach (var kvp in _entries)
+        {
+            var entry = kvp.Value;
+            if (entry.Status == InboxStatus.Pending)
+            {
+                (matches ??= []).Add(entry);
+            }
+        }
+
+        if (matches is null)
+        {
+            return EmptyEntriesTask;
+        }
+
+        if (matches.Count > 1)
+        {
+            matches.Sort(static (left, right) => left.ReceivedAt.CompareTo(right.ReceivedAt));
+        }
+
+        if (matches.Count > limit)
+        {
+            matches.RemoveRange(limit, matches.Count - limit);
+        }
+
+        return Task.FromResult<IEnumerable<InboxEntry>>(matches);
     }
     /// <summary>
     /// Executes get unprocessed count async.
@@ -168,8 +216,21 @@ public class InMemoryInboxStorage : IInboxStorage
 
     public Task<long> GetUnprocessedCountAsync(CancellationToken cancellationToken = default)
     {
-        var count = _entries.Values.Count(e => e.Status == InboxStatus.Pending);
-        return Task.FromResult((long)count);
+        if (_entries.IsEmpty)
+        {
+            return ZeroTask;
+        }
+
+        long count = 0;
+        foreach (var kvp in _entries)
+        {
+            if (kvp.Value.Status == InboxStatus.Pending)
+            {
+                count++;
+            }
+        }
+
+        return count == 0 ? ZeroTask : Task.FromResult(count);
     }
     /// <summary>
     /// Executes cleanup old entries async.
@@ -177,18 +238,23 @@ public class InMemoryInboxStorage : IInboxStorage
 
     public Task CleanupOldEntriesAsync(TimeSpan olderThan, CancellationToken cancellationToken = default)
     {
+        if (_entries.IsEmpty)
+        {
+            return Task.CompletedTask;
+        }
+
         var now = _timeProvider.GetUtcNow();
         var cutoff = now.Subtract(olderThan);
-        var toRemove = _entries
-            .Where(kvp => kvp.Value.ReceivedAt < cutoff &&
-                         kvp.Value.Status == InboxStatus.Processed &&
-                         IsOutsideDeduplicationWindow(kvp.Value, now))
-            .Select(kvp => kvp.Key)
-            .ToList();
 
-        foreach (var key in toRemove)
+        foreach (var kvp in _entries)
         {
-            _entries.TryRemove(key, out _);
+            var entry = kvp.Value;
+            if (entry.ReceivedAt < cutoff &&
+                entry.Status == InboxStatus.Processed &&
+                IsOutsideDeduplicationWindow(entry, now))
+            {
+                _entries.TryRemove(kvp.Key, out _);
+            }
         }
 
         return Task.CompletedTask;

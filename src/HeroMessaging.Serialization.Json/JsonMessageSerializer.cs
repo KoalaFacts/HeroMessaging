@@ -26,6 +26,7 @@ public class JsonMessageSerializer : IMessageSerializer
     private readonly JsonWriterOptions _writerOptions;
     private readonly JsonReaderOptions _readerOptions;
     private readonly ICompressionProvider _compressionProvider;
+    private Utf8JsonWriter? _cachedWriter;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="JsonMessageSerializer"/> class using reflection-based metadata when no <see cref="JsonSerializerOptions.TypeInfoResolver"/> is configured.
@@ -97,37 +98,87 @@ public class JsonMessageSerializer : IMessageSerializer
     /// Executes serialize async.
     /// </summary>
 
-    public async ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
+    public ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (message == null)
+        try
         {
-            return [];
-        }
+            cancellationToken.ThrowIfCancellationRequested();
 
-        byte[] data;
-        using (var bufferWriter = new PooledByteBufferWriter())
-        {
-            using (var writer = new Utf8JsonWriter(bufferWriter, _writerOptions))
+            if (message == null)
             {
-                SerializeToWriter(writer, message);
+                return new ValueTask<byte[]>([]);
             }
 
-            if (_options.MaxMessageSize > 0 && bufferWriter.WrittenCount > _options.MaxMessageSize)
+            var data = SerializeToBytes(message);
+
+            if (_options.EnableCompression)
             {
-                throw new InvalidOperationException($"Serialized message size ({bufferWriter.WrittenCount} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+                return CompressSerializedAsync(data, cancellationToken);
             }
 
-            data = bufferWriter.WrittenSpan.ToArray();
+            return new ValueTask<byte[]>(data);
         }
-
-        if (_options.EnableCompression)
+        catch (Exception ex)
         {
-            data = await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
+            return FromException<byte[]>(ex);
+        }
+    }
+
+    private static ValueTask<TResult> FromException<TResult>(Exception exception) =>
+#if NET5_0_OR_GREATER
+        ValueTask.FromException<TResult>(exception);
+#else
+        new(Task.FromException<TResult>(exception));
+#endif
+
+    private async ValueTask<byte[]> CompressSerializedAsync(byte[] data, CancellationToken cancellationToken)
+        => await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
+
+    private byte[] SerializeToBytes<T>(T message)
+    {
+        using var bufferWriter = new PooledByteBufferWriter();
+        WriteJson(bufferWriter, message);
+
+        if (_options.MaxMessageSize > 0 && bufferWriter.WrittenCount > _options.MaxMessageSize)
+        {
+            throw new InvalidOperationException($"Serialized message size ({bufferWriter.WrittenCount} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
         }
 
-        return data;
+        return bufferWriter.WrittenSpan.ToArray();
+    }
+
+    private void WriteJson<T>(IBufferWriter<byte> bufferWriter, T message)
+    {
+        var writer = Interlocked.Exchange(ref _cachedWriter, null);
+        if (writer is not null)
+        {
+            writer.Reset(bufferWriter);
+        }
+        else
+        {
+            writer = new Utf8JsonWriter(bufferWriter, _writerOptions);
+        }
+
+        var completed = false;
+        try
+        {
+            SerializeToWriter(writer, message);
+            writer.Flush();
+            completed = true;
+        }
+        finally
+        {
+            if (completed)
+            {
+                writer.Reset();
+                var previous = Interlocked.Exchange(ref _cachedWriter, writer);
+                previous?.Dispose();
+            }
+            else
+            {
+                writer.Dispose();
+            }
+        }
     }
     /// <summary>
     /// Executes serialize.
@@ -138,9 +189,7 @@ public class JsonMessageSerializer : IMessageSerializer
         if (message == null) return 0;
 
         using var bufferWriter = new PooledByteBufferWriter(destination.Length);
-        using var writer = new Utf8JsonWriter(bufferWriter, _writerOptions);
-        SerializeToWriter(writer, message);
-        writer.Flush();
+        WriteJson(bufferWriter, message);
 
         var written = bufferWriter.WrittenSpan;
         if (_options.MaxMessageSize > 0 && written.Length > _options.MaxMessageSize)
@@ -162,9 +211,27 @@ public class JsonMessageSerializer : IMessageSerializer
 
     public bool TrySerialize<T>(T message, Span<byte> destination, out int bytesWritten)
     {
+        if (message == null)
+        {
+            bytesWritten = 0;
+            return true;
+        }
+
         try
         {
-            bytesWritten = Serialize(message, destination);
+            using var bufferWriter = new PooledByteBufferWriter(destination.Length);
+            WriteJson(bufferWriter, message);
+
+            var written = bufferWriter.WrittenSpan;
+            if ((_options.MaxMessageSize > 0 && written.Length > _options.MaxMessageSize) ||
+                written.Length > destination.Length)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            written.CopyTo(destination);
+            bytesWritten = written.Length;
             return true;
         }
         catch
@@ -224,36 +291,62 @@ public class JsonMessageSerializer : IMessageSerializer
     /// Executes deserialize async.
     /// </summary>
 
-    public async ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
+    public ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
     {
         if (data == null || data.Length == 0)
         {
-            return default!;
+            return new ValueTask<T>(default(T)!);
         }
 
         if (_options.EnableCompression)
         {
-            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+            return DecompressAndDeserializeAsync<T>(data, cancellationToken);
         }
 
+        try
+        {
+            return new ValueTask<T>(Deserialize<T>(data));
+        }
+        catch (Exception ex)
+        {
+            return FromException<T>(ex);
+        }
+    }
+
+    private async ValueTask<T> DecompressAndDeserializeAsync<T>(byte[] data, CancellationToken cancellationToken) where T : class
+    {
+        data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         return Deserialize<T>(data);
     }
     /// <summary>
     /// Executes deserialize async.
     /// </summary>
 
-    public async ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
+    public ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
     {
         if (data == null || data.Length == 0)
         {
-            return null;
+            return new ValueTask<object?>((object?)null);
         }
 
         if (_options.EnableCompression)
         {
-            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+            return DecompressAndDeserializeAsync(data, messageType, cancellationToken);
         }
 
+        try
+        {
+            return new ValueTask<object?>(Deserialize(data, messageType));
+        }
+        catch (Exception ex)
+        {
+            return FromException<object?>(ex);
+        }
+    }
+
+    private async ValueTask<object?> DecompressAndDeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken)
+    {
+        data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
         return Deserialize(data, messageType);
     }
 
