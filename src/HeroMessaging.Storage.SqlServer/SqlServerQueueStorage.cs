@@ -124,17 +124,24 @@ public class SqlServerQueueStorage : IQueueStorage
         using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
-        // Create schema if it doesn't exist
+        // Create schema if it doesn't exist (safe under concurrent initialization)
         if (!string.IsNullOrEmpty(_options.Schema) && _options.Schema != "dbo")
         {
             var createSchemaSql = $"""
-                IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = '{_options.Schema}')
-                BEGIN
-                    EXEC('CREATE SCHEMA [{_options.Schema}]')
-                END
+                BEGIN TRY
+                    IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = @SchemaName)
+                    BEGIN
+                        EXEC('CREATE SCHEMA [{_options.Schema}]')
+                    END
+                END TRY
+                BEGIN CATCH
+                    IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = @SchemaName)
+                        THROW;
+                END CATCH
                 """;
 
             using var schemaCommand = new SqlCommand(createSchemaSql, connection);
+            schemaCommand.Parameters.AddWithValue("@SchemaName", _options.Schema);
             await schemaCommand.ExecuteNonQueryAsync();
         }
 

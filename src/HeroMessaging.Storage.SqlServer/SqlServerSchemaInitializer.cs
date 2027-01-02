@@ -54,12 +54,18 @@ public class SqlServerSchemaInitializer : IDbSchemaInitializer
         try
         {
             // Use parameterized query for the check, but schema name must be in EXEC string
-            // Since we've validated the identifier, this is safe
+            // Since we've validated the identifier, this is safe; guard against concurrent creation
             var sql = $"""
-                IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = @SchemaName)
-                BEGIN
-                    EXEC('CREATE SCHEMA [{schemaName}]')
-                END
+                BEGIN TRY
+                    IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = @SchemaName)
+                    BEGIN
+                        EXEC('CREATE SCHEMA [{schemaName}]')
+                    END
+                END TRY
+                BEGIN CATCH
+                    IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = @SchemaName) OR XACT_STATE() = -1
+                        THROW;
+                END CATCH
                 """;
 
             using var command = new SqlCommand(sql, connection);
