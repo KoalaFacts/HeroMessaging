@@ -32,7 +32,7 @@ public static class ExtensionsToIHeroMessagingBuilderForTransactions
             throw new ArgumentException("Builder must be of type HeroMessagingBuilder", nameof(builder));
         }
 
-        var services = heroBuilder.Services;
+        var services = heroBuilder.Build();
         services.TryAddSingleton<ITransactionExecutor, TransactionExecutor>();
         services.Replace(ServiceDescriptor.Singleton(new EventTransactionOptions(defaultIsolationLevel)));
 
@@ -87,7 +87,7 @@ public static class ExtensionsToIHeroMessagingBuilderForTransactions
             throw new ArgumentException("Builder must be of type HeroMessagingBuilder", nameof(builder));
         }
 
-        var services = heroBuilder.Services;
+        var services = heroBuilder.Build();
         services.TryAddSingleton<ITransactionExecutor, TransactionExecutor>();
 
         services.Decorate<ICommandProcessor>((inner, serviceProvider) =>
@@ -111,7 +111,7 @@ public static class ExtensionsToIHeroMessagingBuilderForTransactions
             throw new ArgumentException("Builder must be of type HeroMessagingBuilder", nameof(builder));
         }
 
-        var services = heroBuilder.Services;
+        var services = heroBuilder.Build();
         services.TryAddSingleton<ITransactionExecutor, TransactionExecutor>();
 
         if (config.CommandIsolationLevel.HasValue)

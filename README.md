@@ -77,7 +77,7 @@ builder.WithEventBus(options =>
 
 `MaxDegreeOfParallelism` and `BoundedCapacity` must be positive. Set `MaxPooledEnvelopes` to zero to disable pooling.
 
-`HeroMessaging.RingBuffer`, a direct dependency of `HeroMessaging`, provides Disruptor-style sequencers, wait strategies and a batch event processor. `UseChannelQueue(...)` and `UseRingBufferQueue(...)` currently only validate and register `InMemoryQueueOptions`; no runtime component reads those options yet, so they do not change in-memory queue behaviour.
+`HeroMessaging.RingBuffer` is an independent optional package providing Disruptor-style sequencers, wait strategies and a batch event processor; it is no longer a direct dependency of `HeroMessaging`. `UseChannelQueue(...)` currently only validates and registers `InMemoryQueueOptions`.
 
 To write business state and an outbox entry atomically, use one `PostgreSqlUnitOfWork`: call `BeginTransactionAsync`, run your business commands on `unitOfWork.Connection` with `unitOfWork.Transaction`, add the message with `unitOfWork.OutboxStorage.AddAsync(message, new OutboxOptions { Destination = "orders" })` (or `new OutboxOptions { Topic = "order-events", RoutingKey = "orders.created" }` to publish an event to every queue bound to that exchange), then `CommitAsync`. Rollback, a failed statement followed by rollback, or disposing without commit discards both, and outbox workers neither see nor wait for the entry until commit. The unit of work uses the default schema and `outbox_messages` table, so the standalone worker storage must use the same names. Create the outbox table before the first business transaction (with `AutoCreateTables`, any call on the standalone outbox storage creates it, as the worker's first poll does); otherwise that first transaction creates it and holds the table lock until it ends.
 
@@ -89,17 +89,10 @@ If `PostgreSqlStorageOptions.AutoCreateTables` is `false`, provision the outbox 
 
 ### Source Generators
 
-The separate `HeroMessaging.SourceGenerators` analyzer package generates code at compile time. Generator availability does not imply that every generated integration is compatible with the current runtime APIs:
+The separate `HeroMessaging.SourceGenerators` analyzer package ships two NativeAOT-compatible incremental generators:
 
-- **Message Validator Generator** - Auto-generate validation from data annotations
-- **Message Builder Generator** - Fluent builders for test data creation
-- **Sophisticated Test Data Builder** - Advanced test builders with auto-randomization & object mothers
-- **Idempotency Key Generator** - Experimental; its generated transport-context access is not aligned with the current runtime API
-- **Handler Registration Generator** - Discover handlers declared in explicit namespaces
-- **Saga DSL Generator** - Experimental; its generated base-class contract is not aligned with the current runtime API
-- **Method Logging Generator** - Experimental; conflicts with the metrics generator on attributed partial methods
-- **Metrics Instrumentation Generator** - Experimental; conflicts with the logging generator on attributed partial methods
-- **Contract Testing Generator** - Auto-generate backward compatibility tests
+- **Handler Registration Generator (`HandlerRegistrationGenerator`)** — discovers accessible concrete handlers and emits `AddGeneratedHandlers()` plus compile-time `DispatchAsync(...)` extensions.
+- **AOT Metadata Generator (`AotMetadataGenerator`)** — discovers accessible concrete `IMessage` and `IMessagingPlugin` types and emits `AddGeneratedAotMetadata()`, `AddGeneratedMessageTypeResolver()`, `AddGeneratedSerializationDispatcher()`, and `AddGeneratedPlugins()`.
 
 **Quick Example:**
 
@@ -109,43 +102,19 @@ Install the separate analyzer package:
 dotnet add package HeroMessaging.SourceGenerators
 ```
 
-Define the message in `CreateOrderCommand.cs` with an explicit namespace. The current builder leaves generated fields uninitialized; reference-type properties can produce nullable warnings, so this example uses value types:
+Pair the generated entry points with `AddHeroMessagingAot(...)`:
 
 ```csharp
-using System.ComponentModel.DataAnnotations;
-using HeroMessaging.SourceGeneration;
-
-namespace Orders;
-
-[GenerateValidator]
-[GenerateBuilder]
-public record CreateOrderCommand
+services.AddHeroMessagingAot(AppJsonContext.Default, builder =>
 {
-    public Guid OrderId { get; init; }
-
-    [Range(0.01, 1000000)]
-    public decimal Amount { get; init; }
-}
+    builder.WithMediator()
+           .WithEventBus();
+});
+services.AddGeneratedHandlers();
+services.AddGeneratedAotMetadata();
 ```
 
-Use the generated builder and validator in `Program.cs`:
-
-```csharp
-using Orders;
-
-var command = CreateOrderCommandBuilder.New()
-    .WithOrderId(Guid.NewGuid())
-    .WithAmount(299.99m)
-    .Build();
-
-var validationResult = CreateOrderCommandValidator.Validate(command);
-```
-
-The current runtime exposes non-generic `SagaBase` and the fluent `StateMachineBuilder<TSaga>` API. Use the [Saga Orchestration Example](#saga-orchestration-example) below. The experimental Saga DSL generator emits overrides and members absent from that base class. The idempotency generator emits access to nonexistent `MessageContext.Message` and does not implement the current `IIdempotencyKeyGenerator.GenerateKey(IMessage, ProcessingContext)` contract; it does not generate a `GetIdempotencyKey()` extension method.
-
-The logging and metrics generators both select attributed partial methods without filtering for their respective attributes. Loading the analyzer package can therefore generate duplicate implementations even when only one of these attributes is used. These integrations currently fail compilation; they are not working combined logging/metrics examples.
-
-The [Source Generators Usage Guide](src/HeroMessaging.SourceGenerators/USAGE.md) contains additional designs and examples, including these incompatible integrations. Check generated output against the current runtime APIs before adopting those examples.
+See [src/HeroMessaging.SourceGenerators/README.md](src/HeroMessaging.SourceGenerators/README.md) for details and compile-time safety guarantees.
 
 ## Quick Start
 

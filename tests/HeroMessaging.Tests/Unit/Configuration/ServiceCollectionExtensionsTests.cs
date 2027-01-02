@@ -106,74 +106,6 @@ public class ServiceCollectionExtensionsTests
 
     #endregion
 
-    #region AddHeroMessagingProduction Tests
-
-    [Fact]
-    public void AddHeroMessagingProduction_WithConnectionString_ConfiguresProductionMode()
-    {
-        // Arrange
-        var services = new ServiceCollection();
-        var connectionString = "Server=localhost;Database=test;";
-        var assemblies = new[] { Assembly.GetExecutingAssembly() };
-
-        // Act
-        var result = services.AddHeroMessagingProduction(connectionString, assemblies);
-
-        // Assert
-        Assert.NotNull(result);
-        Assert.Same(services, result);
-    }
-
-    [Fact]
-    public void AddHeroMessagingProduction_WithoutAssemblies_DoesNotThrow()
-    {
-        // Arrange
-        var services = new ServiceCollection();
-        var connectionString = "Server=localhost;Database=test;";
-
-        // Act
-        var result = services.AddHeroMessagingProduction(connectionString, []);
-
-        // Assert
-        Assert.NotNull(result);
-    }
-
-    #endregion
-
-    #region AddHeroMessagingMicroservice Tests
-
-    [Fact]
-    public void AddHeroMessagingMicroservice_WithConnectionString_ConfiguresMicroserviceMode()
-    {
-        // Arrange
-        var services = new ServiceCollection();
-        var connectionString = "Server=localhost;Database=test;";
-        var assemblies = new[] { Assembly.GetExecutingAssembly() };
-
-        // Act
-        var result = services.AddHeroMessagingMicroservice(connectionString, assemblies);
-
-        // Assert
-        Assert.NotNull(result);
-        Assert.Same(services, result);
-    }
-
-    [Fact]
-    public void AddHeroMessagingMicroservice_WithoutAssemblies_DoesNotThrow()
-    {
-        // Arrange
-        var services = new ServiceCollection();
-        var connectionString = "Server=localhost;Database=test;";
-
-        // Act
-        var result = services.AddHeroMessagingMicroservice(connectionString, []);
-
-        // Assert
-        Assert.NotNull(result);
-    }
-
-    #endregion
-
     #region AddHeroMessagingCustom Tests
 
     [Fact]
@@ -442,34 +374,6 @@ public class ServiceCollectionExtensionsTests
 
         // Assert
         Assert.True(services.Count > 0, "Development services should be registered");
-    }
-
-    [Fact]
-    public void AddHeroMessagingProduction_RegistersRequiredServices()
-    {
-        // Arrange
-        var services = new ServiceCollection();
-        var connectionString = "Server=localhost;Database=test;";
-
-        // Act
-        services.AddHeroMessagingProduction(connectionString, []);
-
-        // Assert
-        Assert.True(services.Count > 0, "Production services should be registered");
-    }
-
-    [Fact]
-    public void AddHeroMessagingMicroservice_RegistersRequiredServices()
-    {
-        // Arrange
-        var services = new ServiceCollection();
-        var connectionString = "Server=localhost;Database=test;";
-
-        // Act
-        services.AddHeroMessagingMicroservice(connectionString, []);
-
-        // Assert
-        Assert.True(services.Count > 0, "Microservice services should be registered");
     }
 
     #endregion

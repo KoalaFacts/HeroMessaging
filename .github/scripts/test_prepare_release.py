@@ -44,7 +44,7 @@ class ReleaseIdentityTests(unittest.TestCase):
         for package_id in self.module.RELEASE_IDS:
             deps = {"Microsoft.Extensions.Logging.Abstractions": "10.0.13"}
             if package_id == "HeroMessaging":
-                deps.update({"HeroMessaging.Abstractions": version, "HeroMessaging.RingBuffer": version})
+                deps.update({"HeroMessaging.Abstractions": version})
             for extension in ("nupkg", "snupkg"):
                 self.package(package_id, version, commit, deps, extension)
 
@@ -86,7 +86,13 @@ class ReleaseIdentityTests(unittest.TestCase):
 
     def test_missing_internal_dependency_fails(self):
         self.inventory()
-        self.package("HeroMessaging", dependencies={"HeroMessaging.Abstractions": self.version})
+        self.package("HeroMessaging", dependencies={})
+        with self.assertRaisesRegex(ValueError, "dependency"):
+            self.verify()
+
+    def test_unexpected_ring_buffer_dependency_on_core_fails(self):
+        self.inventory()
+        self.package("HeroMessaging", dependencies={"HeroMessaging.Abstractions": self.version, "HeroMessaging.RingBuffer": self.version})
         with self.assertRaisesRegex(ValueError, "dependency"):
             self.verify()
 

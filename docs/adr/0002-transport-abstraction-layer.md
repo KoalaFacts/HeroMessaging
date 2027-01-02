@@ -397,3 +397,32 @@ Include all transport implementations in one package.
 - TransportEnvelope, TransportAddress, MessageContext defined
 - TransportOptions for all major transports designed
 - Topology configuration API created
+
+---
+
+## Amendment: Core API Pruning, Builder Idempotency, SourceGenerator Scope & RingBuffer Decoupling (2027-01-03)
+
+While the packages remain pre-1.0 (`0.0.0`), Wave 11b removes non-viable placeholder APIs, broken source generators, and unused package coupling so the public surface accurately reflects production-ready, NativeAOT-compatible behavior:
+
+### Source Generators (`HeroMessaging.SourceGenerators`)
+- Retained only `HandlerRegistrationGenerator` and `AotMetadataGenerator`.
+- Removed 8 broken, non-AOT, or attribute-hijacking generators (`ContractTestGenerator`, `IdempotencyKeyGenerator`, `MessageBuilderGenerator`, `MessageValidatorGenerator`, `MethodLoggingGenerator`, `MetricsInstrumentationGenerator`, `SagaDslGenerator`, `TestDataBuilderGenerator`), along with their `Attributes/`, `Examples/`, and `USAGE.md`.
+- Removed the hardcoded `<Version>1.0.0</Version>` override in `HeroMessaging.SourceGenerators.csproj` so it inherits `0.0.0` from `Directory.Build.props`.
+
+### Core Builder & Placeholder APIs
+- Removed `ExtensionsToIStorageBuilder` (`UseSqlServer` / `UsePostgreSql` on `IStorageBuilder` throwing `NotImplementedException`).
+- Removed `ISerializationBuilder.UseJson` / `UseProtobuf` / `UseMessagePack` and placeholder option types `JsonSerializationOptions`, `ProtobufSerializationOptions`, `MessagePackSerializationOptions`.
+- Removed `IObservabilityBuilder.AddHealthChecks` / `AddOpenTelemetry` and placeholder option types `OpenTelemetryOptions`, `HealthCheckOptions`.
+- Removed dead wrappers from `ExtensionsToIHeroMessagingBuilder` (`UseSqlServerStorage`, `UsePostgreSqlStorage`, `UseJsonSerialization`, `UseProtobufSerialization`, `UseMessagePackSerialization`, `AddHealthChecks`, `AddOpenTelemetry`).
+- Removed `Production(string)`, `Microservice(string)`, `DiscoverPlugins()`, `DiscoverPlugins(string)`, and `DiscoverPlugins(Assembly)` from `IHeroMessagingBuilder` / `HeroMessagingBuilder`, and `AddHeroMessagingProduction`, `AddHeroMessagingMicroservice`, and `UseHeroMessagingProduction` from `ServiceCollectionExtensions`.
+- Made `HeroMessagingBuilder.Build()` idempotent using `TryAddSingleton` / `TryAddEnumerable` and monotonic execution cursors for assembly scanners and plugins so repeated and sub-builder `Build()` calls (including `WithTransactions()`) never duplicate services, handlers, hosted services, or plugins.
+
+### Observability & Pipeline Caching
+- Made `IMetricsCollector` (`InMemoryMetricsCollector`) opt-in via `services.AddInMemoryMetrics()` or `ObservabilityBuilder.AddMetrics()` instead of unconditionally registering it in `AddMessageProcessingPipeline()`. This restores `EventBus` pipeline caching by default for `AddHeroMessaging(...)` applications.
+- Wired `EventBus.ConfigurePipeline()` to call `UseOpenTelemetry()` when `IOpenTelemetryPipelineDecoratorFactory` is registered in DI.
+- Wired `WithRabbitMq(...)` and both `AddInMemoryTransport(...)` overloads to resolve and inject `ITransportInstrumentation` from DI when registered.
+
+### RingBuffer Decoupling
+- Removed the unused `ProjectReference` from `HeroMessaging` to `HeroMessaging.RingBuffer` and deleted the dead internal `RingBufferQueue` adapter files (`RingBufferQueue.cs`, `ConsumerProcessor.cs`, `MessageEvent.cs`, `RoundRobinEventHandler.cs`) and `UseRingBufferQueue` / `UseRingBufferUltraLowLatency` / `UseRingBufferBalanced` extension methods.
+- `HeroMessaging.RingBuffer` remains available as an independent optional package in the solution and release set.
+

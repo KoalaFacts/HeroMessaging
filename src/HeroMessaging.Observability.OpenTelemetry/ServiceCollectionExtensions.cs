@@ -24,6 +24,7 @@ public static class ExtensionsToIHeroMessagingBuilderForOpenTelemetry
         this IHeroMessagingBuilder builder,
         Action<OpenTelemetryInstrumentationOptions>? configure = null)
     {
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
         var services = builder.Build();
 
         var options = new OpenTelemetryInstrumentationOptions();

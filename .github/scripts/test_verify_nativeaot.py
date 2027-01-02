@@ -103,9 +103,12 @@ class NativeAotEvidenceTests(unittest.TestCase):
         self.root = self.fixture.root
 
     def inventory(self):
-        self.fixture.inventory()
-        for ext in ("nupkg", "snupkg"):
-            self.fixture.package("HeroMessaging.SourceGenerators", extension=ext)
+        for package_id in self.module.PACKAGE_IDS:
+            deps = {"Microsoft.Extensions.Logging.Abstractions": "10.0.13"}
+            if package_id == "HeroMessaging":
+                deps["HeroMessaging.Abstractions"] = self.fixture.version
+            for ext in ("nupkg", "snupkg"):
+                self.fixture.package(package_id, extension=ext, dependencies=deps)
 
     def test_parameterized_consumer_is_materialized_outside_project_discovery(self):
         source = Path(__file__).resolve().parents[2] / "tests" / "NativeAotConsumer"
@@ -118,9 +121,9 @@ class NativeAotEvidenceTests(unittest.TestCase):
         self.assertFalse((target / "NativeAotConsumer.csproj.template").exists())
         self.assertEqual((source / "Program.cs").read_bytes(), (target / "Program.cs").read_bytes())
 
-    def test_four_exact_packages_are_required(self):
+    def test_three_exact_packages_are_required(self):
         self.inventory()
-        self.assertEqual(8, len(self.module.verify_packages(self.root, self.fixture.version, self.fixture.commit)))
+        self.assertEqual(6, len(self.module.verify_packages(self.root, self.fixture.version, self.fixture.commit)))
         (self.root / f"HeroMessaging.SourceGenerators.{self.fixture.version}.nupkg").unlink()
         with self.assertRaisesRegex(ValueError, "inventory"):
             self.module.verify_packages(self.root, self.fixture.version, self.fixture.commit)
@@ -140,7 +143,7 @@ class NativeAotEvidenceTests(unittest.TestCase):
                 target = installed / package["id"].lower() / package["version"] / package["file"].lower()
                 target.parent.mkdir(parents=True)
                 target.write_bytes((self.root / package["file"]).read_bytes())
-        self.assertEqual(4, len(self.module.verify_installed(packages, installed)))
+        self.assertEqual(3, len(self.module.verify_installed(packages, installed)))
         target.write_bytes(b"different cache content")
         with self.assertRaisesRegex(ValueError, "installed|Installed"):
             self.module.verify_installed(packages, installed)

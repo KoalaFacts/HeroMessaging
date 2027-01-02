@@ -111,44 +111,6 @@ public static class ExtensionsToIServiceCollectionForHeroMessaging
     }
 
     /// <summary>
-    /// Adds HeroMessaging with production configuration
-    /// </summary>
-#if NET8_0_OR_GREATER
-    [RequiresDynamicCode("Assembly scanning and default HeroMessagingBuilder require dynamic code generation. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
-    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
-#endif
-    public static IServiceCollection AddHeroMessagingProduction(
-        this IServiceCollection services,
-        string connectionString,
-        params IEnumerable<Assembly> assemblies)
-    {
-        return services.AddHeroMessaging(builder => builder
-            .Production(connectionString)
-            .WithErrorHandling()
-            .ScanAssemblies(assemblies)
-        );
-    }
-
-    /// <summary>
-    /// Adds HeroMessaging with microservice configuration
-    /// </summary>
-#if NET8_0_OR_GREATER
-    [RequiresDynamicCode("Assembly scanning and default HeroMessagingBuilder require dynamic code generation. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
-    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
-#endif
-    public static IServiceCollection AddHeroMessagingMicroservice(
-        this IServiceCollection services,
-        string connectionString,
-        params IEnumerable<Assembly> assemblies)
-    {
-        return services.AddHeroMessaging(builder => builder
-            .Microservice(connectionString)
-            .WithErrorHandling()
-            .ScanAssemblies(assemblies)
-        );
-    }
-
-    /// <summary>
     /// Adds HeroMessaging with custom configuration
     /// </summary>
 #if NET8_0_OR_GREATER
@@ -207,24 +169,6 @@ public static class ExtensionsToIHostBuilderForHeroMessaging
         return hostBuilder.ConfigureServices((context, services) =>
         {
             services.AddHeroMessagingDevelopment(assemblies);
-        });
-    }
-
-    /// <summary>
-    /// Configures HeroMessaging for production
-    /// </summary>
-#if NET8_0_OR_GREATER
-    [RequiresDynamicCode("Assembly scanning and default HeroMessagingBuilder require dynamic code generation. Use AddHeroMessagingAot(...) with AddGeneratedHandlers() for NativeAOT.")]
-    [RequiresUnreferencedCode("Assembly scanning uses reflection and is not compatible with NativeAOT. Use AddGeneratedHandlers() from HeroMessaging.SourceGenerators instead.")]
-#endif
-    public static IHostBuilder UseHeroMessagingProduction(
-        this IHostBuilder hostBuilder,
-        string connectionString,
-        params IEnumerable<Assembly> assemblies)
-    {
-        return hostBuilder.ConfigureServices((context, services) =>
-        {
-            services.AddHeroMessagingProduction(connectionString, assemblies);
         });
     }
 }

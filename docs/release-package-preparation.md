@@ -13,8 +13,10 @@ version must be canonical `X.Y.Z[-prerelease]`, without build metadata or leadin
 zeroes in numeric identifiers.
 
 The release set contains HeroMessaging, HeroMessaging.Abstractions and
-HeroMessaging.RingBuffer, each with its symbol package. RingBuffer is a direct
-dependency of HeroMessaging and must be available at the same release version.
+HeroMessaging.RingBuffer, each with its symbol package. HeroMessaging.RingBuffer
+is an independent optional package and is not a direct dependency of
+HeroMessaging, while HeroMessaging depends on HeroMessaging.Abstractions at the
+same release version.
 Before signing or uploading, preparation rejects mismatched filenames, package
 IDs, versions, source commits, missing packages, incorrect internal dependency
 versions and changes to the external dependencies of the CI packages.

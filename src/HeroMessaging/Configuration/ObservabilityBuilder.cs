@@ -2,7 +2,10 @@
 using System.Diagnostics.CodeAnalysis;
 #endif
 using HeroMessaging.Abstractions.Configuration;
+using HeroMessaging.Abstractions.Metrics;
+using HeroMessaging.Processing.Decorators;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace HeroMessaging.Configuration;
 
@@ -21,54 +24,6 @@ public class ObservabilityBuilder : IObservabilityBuilder
         _services = services ?? throw new ArgumentNullException(nameof(services));
     }
     /// <summary>
-    /// Executes add health checks.
-    /// </summary>
-
-    public IObservabilityBuilder AddHealthChecks(Action<object>? configure = null)
-    {
-        // Health checks would be registered by the plugin when available
-        var options = new object();
-
-        // If configure action is provided, invoke it immediately for consistency
-        // with other builder methods, and store for later use by plugins
-        configure?.Invoke(options);
-
-        if (configure != null)
-        {
-            _services.Configure<HealthCheckOptions>(o =>
-            {
-                o.ConfigureAction = configure;
-            });
-        }
-
-        return this;
-    }
-    /// <summary>
-    /// Executes add open telemetry.
-    /// </summary>
-
-    public IObservabilityBuilder AddOpenTelemetry(Action<OpenTelemetryOptions>? configure = null)
-    {
-        var options = new OpenTelemetryOptions();
-        configure?.Invoke(options);
-
-        _services.AddSingleton(options);
-
-        // When OpenTelemetry plugin is available, it would be registered here
-        // This is a placeholder for the actual implementation
-        _services.Configure<OpenTelemetryOptions>(o =>
-        {
-            o.ServiceName = options.ServiceName;
-            o.OtlpEndpoint = options.OtlpEndpoint;
-            o.EnableTracing = options.EnableTracing;
-            o.EnableMetrics = options.EnableMetrics;
-            o.EnableLogging = options.EnableLogging;
-            o.ResourceAttributes = options.ResourceAttributes;
-        });
-
-        return this;
-    }
-    /// <summary>
     /// Executes add metrics.
     /// </summary>
 
@@ -78,6 +33,7 @@ public class ObservabilityBuilder : IObservabilityBuilder
         configure?.Invoke(options);
 
         _services.AddSingleton(options);
+        _services.TryAddSingleton<IMetricsCollector, InMemoryMetricsCollector>();
 
         // Configure metrics collection
         _services.Configure<MetricsOptions>(o =>
@@ -212,15 +168,4 @@ public class ObservabilityOptions
     /// Gets or sets enable diagnostic listeners.
     /// </summary>
     public bool EnableDiagnosticListeners { get; set; }
-}
-/// <summary>
-/// Represents the health check options type.
-/// </summary>
-
-public class HealthCheckOptions
-{
-    /// <summary>
-    /// Gets or sets the callback used to configure a registered health check.
-    /// </summary>
-    public Action<object>? ConfigureAction { get; set; }
 }

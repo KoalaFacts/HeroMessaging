@@ -12,21 +12,6 @@ namespace HeroMessaging.Abstractions.Configuration;
 public interface ISerializationBuilder
 {
     /// <summary>
-    /// Use JSON serialization
-    /// </summary>
-    ISerializationBuilder UseJson(Action<JsonSerializationOptions>? configure = null);
-
-    /// <summary>
-    /// Use Protocol Buffers serialization
-    /// </summary>
-    ISerializationBuilder UseProtobuf(Action<ProtobufSerializationOptions>? configure = null);
-
-    /// <summary>
-    /// Use MessagePack serialization
-    /// </summary>
-    ISerializationBuilder UseMessagePack(Action<MessagePackSerializationOptions>? configure = null);
-
-    /// <summary>
     /// Use custom serializer implementation
     /// </summary>
 #if NET6_0_OR_GREATER
@@ -73,64 +58,6 @@ public interface ISerializationBuilder
     /// Build and return the service collection
     /// </summary>
     IServiceCollection Build();
-}
-
-/// <summary>
-/// Configuration options for JSON serialization.
-/// </summary>
-public class JsonSerializationOptions
-{
-    /// <summary>
-    /// Whether to format JSON with indentation for readability. Default: false.
-    /// </summary>
-    public bool Indented { get; set; } = false;
-
-    /// <summary>
-    /// Whether to use camelCase for property names. Default: true.
-    /// </summary>
-    public bool CamelCase { get; set; } = true;
-
-    /// <summary>
-    /// Maximum depth for nested objects during serialization. Default: 32.
-    /// </summary>
-    public int MaxDepth { get; set; } = 32;
-
-    /// <summary>
-    /// Whether to include type information in serialized output. Default: false.
-    /// </summary>
-    public bool IncludeTypeInfo { get; set; } = false;
-}
-
-/// <summary>
-/// Configuration options for Protocol Buffers serialization.
-/// </summary>
-public class ProtobufSerializationOptions
-{
-    /// <summary>
-    /// Whether to include type information in serialized output. Default: false.
-    /// </summary>
-    public bool IncludeTypeInfo { get; set; } = false;
-
-    /// <summary>
-    /// Whether to apply compression to serialized data. Default: false.
-    /// </summary>
-    public bool UseCompression { get; set; } = false;
-}
-
-/// <summary>
-/// Configuration options for MessagePack serialization.
-/// </summary>
-public class MessagePackSerializationOptions
-{
-    /// <summary>
-    /// Whether to apply LZ4 compression to serialized data. Default: true.
-    /// </summary>
-    public bool UseCompression { get; set; } = true;
-
-    /// <summary>
-    /// Whether to use contractless resolver for serialization without attributes. Default: true.
-    /// </summary>
-    public bool ContractlessResolve { get; set; } = true;
 }
 
 /// <summary>

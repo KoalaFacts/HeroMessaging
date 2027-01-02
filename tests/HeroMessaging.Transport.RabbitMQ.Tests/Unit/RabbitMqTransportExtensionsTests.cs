@@ -1,4 +1,5 @@
 using HeroMessaging.Abstractions.Configuration;
+using HeroMessaging.Abstractions.Observability;
 using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Transport.RabbitMQ;
 using Microsoft.Extensions.DependencyInjection;
@@ -538,6 +539,25 @@ public class RabbitMqTransportExtensionsTests
         // Assert - should have 2 registrations
         var descriptors = _services.Where(sd => sd.ServiceType == typeof(IMessageTransport)).ToList();
         Assert.Equal(2, descriptors.Count);
+    }
+
+    [Fact]
+    public void WithRabbitMq_InjectsRegisteredTransportInstrumentation()
+    {
+        // Arrange
+        var instrumentation = new Mock<ITransportInstrumentation>().Object;
+        _services.AddLogging();
+        _services.AddSingleton(instrumentation);
+
+        // Act
+        _mockBuilder.Object.WithRabbitMq("localhost");
+        var provider = _services.BuildServiceProvider();
+        var transport = Assert.IsType<RabbitMqTransport>(provider.GetRequiredService<IMessageTransport>());
+
+        // Assert
+        var field = typeof(RabbitMqTransport).GetField("_instrumentation", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        Assert.Same(instrumentation, field.GetValue(transport));
     }
 
     #endregion

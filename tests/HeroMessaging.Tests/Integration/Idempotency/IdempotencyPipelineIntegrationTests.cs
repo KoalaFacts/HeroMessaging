@@ -410,12 +410,7 @@ public sealed class IdempotencyPipelineIntegrationTests
         public IHeroMessagingBuilder AddPlugin<TPlugin>() where TPlugin : class, Abstractions.Plugins.IMessagingPlugin => this;
         public IHeroMessagingBuilder AddPlugin(Abstractions.Plugins.IMessagingPlugin plugin) => this;
         public IHeroMessagingBuilder AddPlugin<TPlugin>(Action<TPlugin> configure) where TPlugin : class, Abstractions.Plugins.IMessagingPlugin => this;
-        public IHeroMessagingBuilder DiscoverPlugins() => this;
-        public IHeroMessagingBuilder DiscoverPlugins(string directory) => this;
-        public IHeroMessagingBuilder DiscoverPlugins(System.Reflection.Assembly assembly) => this;
         public IHeroMessagingBuilder Development() => this;
-        public IHeroMessagingBuilder Production(string connectionString) => this;
-        public IHeroMessagingBuilder Microservice(string connectionString) => this;
     }
 
     private sealed class TestMessage : IMessage

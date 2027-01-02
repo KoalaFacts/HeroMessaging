@@ -22,58 +22,6 @@ public class SerializationBuilder : ISerializationBuilder
         _services = services ?? throw new ArgumentNullException(nameof(services));
     }
     /// <summary>
-    /// Executes use json.
-    /// </summary>
-
-    public ISerializationBuilder UseJson(Action<JsonSerializationOptions>? configure = null)
-    {
-        var options = new JsonSerializationOptions();
-        configure?.Invoke(options);
-
-        _services.AddSingleton(options);
-
-        // When JSON serializer plugin is available, it would be registered here
-        // For now, using a placeholder that would be replaced by the actual implementation
-        _services.AddSingleton<IMessageSerializer>(sp =>
-            throw new NotImplementedException("JSON serializer plugin not installed. Install HeroMessaging.Serialization.Json package."));
-
-        return this;
-    }
-    /// <summary>
-    /// Executes use protobuf.
-    /// </summary>
-
-    public ISerializationBuilder UseProtobuf(Action<ProtobufSerializationOptions>? configure = null)
-    {
-        var options = new ProtobufSerializationOptions();
-        configure?.Invoke(options);
-
-        _services.AddSingleton(options);
-
-        // When Protobuf serializer plugin is available, it would be registered here
-        _services.AddSingleton<IMessageSerializer>(sp =>
-            throw new NotImplementedException("Protobuf serializer plugin not installed. Install HeroMessaging.Serialization.Protobuf package."));
-
-        return this;
-    }
-    /// <summary>
-    /// Executes use message pack.
-    /// </summary>
-
-    public ISerializationBuilder UseMessagePack(Action<MessagePackSerializationOptions>? configure = null)
-    {
-        var options = new MessagePackSerializationOptions();
-        configure?.Invoke(options);
-
-        _services.AddSingleton(options);
-
-        // When MessagePack serializer plugin is available, it would be registered here
-        _services.AddSingleton<IMessageSerializer>(sp =>
-            throw new NotImplementedException("MessagePack serializer plugin not installed. Install HeroMessaging.Serialization.MessagePack package."));
-
-        return this;
-    }
-    /// <summary>
     /// Executes use custom.
     /// </summary>
 

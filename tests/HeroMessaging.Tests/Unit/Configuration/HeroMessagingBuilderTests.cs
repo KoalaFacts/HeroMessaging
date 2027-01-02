@@ -2,11 +2,14 @@ using System.Reflection;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.ErrorHandling;
 using HeroMessaging.Abstractions.Events;
+using HeroMessaging.Abstractions.Handlers;
 using HeroMessaging.Abstractions.Messages;
+using HeroMessaging.Abstractions.Metrics;
 using HeroMessaging.Abstractions.Plugins;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Configuration;
+using HeroMessaging.Processing;
 using HeroMessaging.Utilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -458,83 +461,6 @@ public sealed class HeroMessagingBuilderTests
         Assert.Same(builder, result);
     }
 
-    [Fact]
-    public void Production_ConfiguresForProduction()
-    {
-        // Arrange
-        var builder = new HeroMessagingBuilder(_services);
-
-        // Act
-        builder.Production("connection-string").Build();
-
-        // Assert - Should configure all production features
-        Assert.Contains(_services, s => s.ServiceType == typeof(ICommandProcessor));
-        Assert.Contains(_services, s => s.ServiceType == typeof(IQueryProcessor));
-        Assert.Contains(_services, s => s.ServiceType == typeof(IEventBus));
-        Assert.Contains(_services, s => s.ServiceType == typeof(IQueueProcessor));
-        Assert.Contains(_services, s => s.ServiceType == typeof(IOutboxProcessor));
-        Assert.Contains(_services, s => s.ServiceType == typeof(IInboxProcessor));
-    }
-
-    [Fact]
-    public void Microservice_ConfiguresForMicroservices()
-    {
-        // Arrange
-        var builder = new HeroMessagingBuilder(_services);
-
-        // Act
-        builder.Microservice("connection-string").Build();
-
-        // Assert - Should configure event bus and outbox/inbox patterns
-        Assert.Contains(_services, s => s.ServiceType == typeof(IEventBus));
-        Assert.Contains(_services, s => s.ServiceType == typeof(IOutboxProcessor));
-        Assert.Contains(_services, s => s.ServiceType == typeof(IInboxProcessor));
-    }
-
-    #endregion
-
-    #region DiscoverPlugins Tests
-
-    [Fact]
-    public void DiscoverPlugins_NoParameters_ReturnsBuilder()
-    {
-        // Arrange
-        var builder = new HeroMessagingBuilder(_services);
-
-        // Act
-        var result = builder.DiscoverPlugins();
-
-        // Assert
-        Assert.Same(builder, result);
-    }
-
-    [Fact]
-    public void DiscoverPlugins_WithDirectory_ReturnsBuilder()
-    {
-        // Arrange
-        var builder = new HeroMessagingBuilder(_services);
-
-        // Act
-        var result = builder.DiscoverPlugins("test-directory");
-
-        // Assert
-        Assert.Same(builder, result);
-    }
-
-    [Fact]
-    public void DiscoverPlugins_WithAssembly_ReturnsBuilder()
-    {
-        // Arrange
-        var builder = new HeroMessagingBuilder(_services);
-        var assembly = Assembly.GetExecutingAssembly();
-
-        // Act
-        var result = builder.DiscoverPlugins(assembly);
-
-        // Assert
-        Assert.Same(builder, result);
-    }
-
     #endregion
 
     #region Build Tests
@@ -649,6 +575,76 @@ public sealed class HeroMessagingBuilderTests
         Assert.Same(_services, result);
     }
 
+    [Fact]
+    public void Build_CalledTwice_IsIdempotentAndDoesNotDuplicateServicesPluginsOrHandlers()
+    {
+        // Arrange
+        var builder = new HeroMessagingBuilder(_services);
+        var plugin = new CountingPlugin();
+        builder
+            .WithMediator()
+            .WithEventBus()
+            .WithOutbox()
+            .WithInbox()
+            .UseInMemoryStorage()
+            .AddPlugin(plugin)
+            .ScanAssembly(typeof(HeroMessagingBuilderTests).Assembly);
+
+        // Act
+        builder.Build();
+        var descriptorCountAfterFirstBuild = _services.Count;
+        var handlerCountAfterFirstBuild = _services.Count(s => s.ServiceType == typeof(IEventHandler<BuilderIdempotencyEvent>));
+
+        builder.Build();
+
+        // Assert
+        Assert.Equal(descriptorCountAfterFirstBuild, _services.Count);
+        Assert.Equal(1, plugin.ConfigureCallCount);
+        Assert.Equal(1, handlerCountAfterFirstBuild);
+        Assert.Single(_services, s => s.ServiceType == typeof(Abstractions.IHeroMessaging));
+        Assert.Single(_services, s => s.ServiceType == typeof(IEventBus));
+        Assert.Single(_services, s => s.ServiceType == typeof(ICommandProcessor));
+        Assert.Single(_services, s => s.ServiceType == typeof(IQueryProcessor));
+        Assert.Single(_services, s => s.ServiceType == typeof(IHostedService) && s.ImplementationType == typeof(global::HeroMessaging.Processing.OutboxHostedService));
+        Assert.Single(_services, s => s.ServiceType == typeof(IHostedService) && s.ImplementationType == typeof(global::HeroMessaging.Processing.InboxHostedService));
+    }
+
+    [Fact]
+    public void AddHeroMessaging_WithSubBuilders_DoesNotDuplicateCoreServicesOrScannedHandlers()
+    {
+        // Act
+        _services.AddHeroMessaging(builder => builder
+            .WithMediator()
+            .WithEventBus()
+            .WithIdempotency()
+            .WithBatchProcessing()
+            .WithScheduling()
+            .ScanAssembly(typeof(HeroMessagingBuilderTests).Assembly));
+
+        // Assert
+        Assert.Single(_services, s => s.ServiceType == typeof(Abstractions.IHeroMessaging));
+        Assert.Single(_services, s => s.ServiceType == typeof(IEventBus));
+        Assert.Single(_services, s => s.ServiceType == typeof(ICommandProcessor));
+        Assert.Single(_services, s => s.ServiceType == typeof(IQueryProcessor));
+        Assert.Single(_services, s => s.ServiceType == typeof(IEventHandler<BuilderIdempotencyEvent>));
+    }
+
+    [Fact]
+    public void AddHeroMessaging_WithEventBus_DoesNotRegisterMetricsCollectorByDefault_AndAllowsOptIn()
+    {
+        // Act
+        _services.AddHeroMessaging(builder => builder.WithEventBus());
+
+        // Assert - pipeline caching stays enabled by default
+        Assert.DoesNotContain(_services, s => s.ServiceType == typeof(IMetricsCollector));
+
+        // Act - opt in explicitly
+        _services.AddInMemoryMetrics();
+
+        // Assert
+        Assert.Single(_services, s => s.ServiceType == typeof(IMetricsCollector));
+    }
+
     #endregion
 
     #region Integration Tests
@@ -726,6 +722,39 @@ public sealed class HeroMessagingBuilderTests
 
         public Task<IStorageTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(Mock.Of<IStorageTransaction>());
+    }
+
+    public sealed class BuilderIdempotencyEvent : IEvent
+    {
+        public Guid MessageId { get; set; } = Guid.NewGuid();
+        public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.UtcNow;
+        public string? CorrelationId { get; set; }
+        public string? CausationId { get; set; }
+        public Dictionary<string, object>? Metadata { get; set; }
+    }
+
+    public sealed class BuilderIdempotencyEventHandler : IEventHandler<BuilderIdempotencyEvent>
+    {
+        public Task HandleAsync(BuilderIdempotencyEvent @event, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    public sealed class CountingPlugin : IMessagingPlugin
+    {
+        public int ConfigureCallCount { get; private set; }
+
+        public string Name => "CountingPlugin";
+
+        public void Configure(IServiceCollection services)
+        {
+            ConfigureCallCount++;
+        }
+
+        public Task InitializeAsync(IServiceProvider services, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task ShutdownAsync(CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
     }
 
     public class TestPlugin : IMessagingPlugin
