@@ -100,22 +100,36 @@ public class JsonMessageSerializer : IMessageSerializer
 
     public ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (message == null)
+        try
         {
-            return new ValueTask<byte[]>([]);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (message == null)
+            {
+                return new ValueTask<byte[]>([]);
+            }
+
+            var data = SerializeToBytes(message);
+
+            if (_options.EnableCompression)
+            {
+                return CompressSerializedAsync(data, cancellationToken);
+            }
+
+            return new ValueTask<byte[]>(data);
         }
-
-        var data = SerializeToBytes(message);
-
-        if (_options.EnableCompression)
+        catch (Exception ex)
         {
-            return CompressSerializedAsync(data, cancellationToken);
+            return FromException<byte[]>(ex);
         }
-
-        return new ValueTask<byte[]>(data);
     }
+
+    private static ValueTask<TResult> FromException<TResult>(Exception exception) =>
+#if NET5_0_OR_GREATER
+        ValueTask.FromException<TResult>(exception);
+#else
+        new(Task.FromException<TResult>(exception));
+#endif
 
     private async ValueTask<byte[]> CompressSerializedAsync(byte[] data, CancellationToken cancellationToken)
         => await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
@@ -289,7 +303,14 @@ public class JsonMessageSerializer : IMessageSerializer
             return DecompressAndDeserializeAsync<T>(data, cancellationToken);
         }
 
-        return new ValueTask<T>(Deserialize<T>(data));
+        try
+        {
+            return new ValueTask<T>(Deserialize<T>(data));
+        }
+        catch (Exception ex)
+        {
+            return FromException<T>(ex);
+        }
     }
 
     private async ValueTask<T> DecompressAndDeserializeAsync<T>(byte[] data, CancellationToken cancellationToken) where T : class
@@ -313,7 +334,14 @@ public class JsonMessageSerializer : IMessageSerializer
             return DecompressAndDeserializeAsync(data, messageType, cancellationToken);
         }
 
-        return new ValueTask<object?>(Deserialize(data, messageType));
+        try
+        {
+            return new ValueTask<object?>(Deserialize(data, messageType));
+        }
+        catch (Exception ex)
+        {
+            return FromException<object?>(ex);
+        }
     }
 
     private async ValueTask<object?> DecompressAndDeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken)

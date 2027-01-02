@@ -61,7 +61,7 @@ public sealed class JsonSerializerFastPathTests
         var serializer = new JsonMessageSerializer(new SerializationOptions { EnableCompression = false });
         var valid = new SamplePayload(7, "after-error");
 
-        Assert.Throws<InvalidOperationException>(() => serializer.SerializeAsync(new ThrowingPayload(), TestContext.Current.CancellationToken));
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await serializer.SerializeAsync(new ThrowingPayload(), TestContext.Current.CancellationToken));
 
         var afterError = serializer.SerializeAsync(valid, TestContext.Current.CancellationToken);
         Assert.True(afterError.IsCompletedSuccessfully);

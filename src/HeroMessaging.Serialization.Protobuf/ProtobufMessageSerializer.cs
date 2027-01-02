@@ -103,29 +103,43 @@ public class ProtobufMessageSerializer(
 
     public ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (message == null)
+        try
         {
-            return new ValueTask<byte[]>([]);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (message == null)
+            {
+                return new ValueTask<byte[]>([]);
+            }
+
+            using var stream = new PooledBufferStream();
+            _typeModel.Serialize(stream, message);
+            var data = stream.WrittenSpan.ToArray();
+
+            if (_options.MaxMessageSize > 0 && data.Length > _options.MaxMessageSize)
+            {
+                throw new InvalidOperationException($"Serialized message size ({data.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+            }
+
+            if (_options.EnableCompression)
+            {
+                return CompressSerializedAsync(data, cancellationToken);
+            }
+
+            return new ValueTask<byte[]>(data);
         }
-
-        using var stream = new PooledBufferStream();
-        _typeModel.Serialize(stream, message);
-        var data = stream.WrittenSpan.ToArray();
-
-        if (_options.MaxMessageSize > 0 && data.Length > _options.MaxMessageSize)
+        catch (Exception ex)
         {
-            throw new InvalidOperationException($"Serialized message size ({data.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+            return FromException<byte[]>(ex);
         }
-
-        if (_options.EnableCompression)
-        {
-            return CompressSerializedAsync(data, cancellationToken);
-        }
-
-        return new ValueTask<byte[]>(data);
     }
+
+    private static ValueTask<TResult> FromException<TResult>(Exception exception) =>
+#if NET5_0_OR_GREATER
+        ValueTask.FromException<TResult>(exception);
+#else
+        new(Task.FromException<TResult>(exception));
+#endif
 
     private async ValueTask<byte[]> CompressSerializedAsync(byte[] data, CancellationToken cancellationToken)
         => await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
@@ -145,7 +159,14 @@ public class ProtobufMessageSerializer(
             return DecompressAndDeserializeAsync<T>(data, cancellationToken);
         }
 
-        return new ValueTask<T>(DeserializeCore<T>(data));
+        try
+        {
+            return new ValueTask<T>(DeserializeCore<T>(data));
+        }
+        catch (Exception ex)
+        {
+            return FromException<T>(ex);
+        }
     }
 
     private async ValueTask<T> DecompressAndDeserializeAsync<T>(byte[] data, CancellationToken cancellationToken) where T : class
@@ -176,7 +197,14 @@ public class ProtobufMessageSerializer(
             return DecompressAndDeserializeAsync(data, messageType, cancellationToken);
         }
 
-        return new ValueTask<object?>(DeserializeCore(data, messageType));
+        try
+        {
+            return new ValueTask<object?>(DeserializeCore(data, messageType));
+        }
+        catch (Exception ex)
+        {
+            return FromException<object?>(ex);
+        }
     }
 
     private async ValueTask<object?> DecompressAndDeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken)
@@ -350,39 +378,53 @@ public class TypedProtobufMessageSerializer(
 
     public ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (message == null)
+        try
         {
-            return new ValueTask<byte[]>([]);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (message == null)
+            {
+                return new ValueTask<byte[]>([]);
+            }
+
+            using var stream = new PooledBufferStream();
+
+            if (_options.IncludeTypeInformation && message != null)
+            {
+                // Write type information
+                var typeName = message.GetType().AssemblyQualifiedName ?? "";
+                Serializer.SerializeWithLengthPrefix(stream, typeName, PrefixStyle.Base128);
+            }
+
+            // Write the actual message
+            _typeModel.SerializeWithLengthPrefix(stream, message, typeof(T), PrefixStyle.Base128, 0);
+
+            var data = stream.WrittenSpan.ToArray();
+
+            if (_options.MaxMessageSize > 0 && data.Length > _options.MaxMessageSize)
+            {
+                throw new InvalidOperationException($"Serialized message size ({data.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
+            }
+
+            if (_options.EnableCompression)
+            {
+                return CompressSerializedAsync(data, cancellationToken);
+            }
+
+            return new ValueTask<byte[]>(data);
         }
-
-        using var stream = new PooledBufferStream();
-
-        if (_options.IncludeTypeInformation && message != null)
+        catch (Exception ex)
         {
-            // Write type information
-            var typeName = message.GetType().AssemblyQualifiedName ?? "";
-            Serializer.SerializeWithLengthPrefix(stream, typeName, PrefixStyle.Base128);
+            return FromException<byte[]>(ex);
         }
-
-        // Write the actual message
-        _typeModel.SerializeWithLengthPrefix(stream, message, typeof(T), PrefixStyle.Base128, 0);
-
-        var data = stream.WrittenSpan.ToArray();
-
-        if (_options.MaxMessageSize > 0 && data.Length > _options.MaxMessageSize)
-        {
-            throw new InvalidOperationException($"Serialized message size ({data.Length} bytes) exceeds maximum allowed size ({_options.MaxMessageSize} bytes)");
-        }
-
-        if (_options.EnableCompression)
-        {
-            return CompressSerializedAsync(data, cancellationToken);
-        }
-
-        return new ValueTask<byte[]>(data);
     }
+
+    private static ValueTask<TResult> FromException<TResult>(Exception exception) =>
+#if NET5_0_OR_GREATER
+        ValueTask.FromException<TResult>(exception);
+#else
+        new(Task.FromException<TResult>(exception));
+#endif
 
     private async ValueTask<byte[]> CompressSerializedAsync(byte[] data, CancellationToken cancellationToken)
         => await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
@@ -402,7 +444,14 @@ public class TypedProtobufMessageSerializer(
             return DecompressAndDeserializeAsync<T>(data, cancellationToken);
         }
 
-        return new ValueTask<T>(DeserializeCore<T>(data));
+        try
+        {
+            return new ValueTask<T>(DeserializeCore<T>(data));
+        }
+        catch (Exception ex)
+        {
+            return FromException<T>(ex);
+        }
     }
 
     private async ValueTask<T> DecompressAndDeserializeAsync<T>(byte[] data, CancellationToken cancellationToken) where T : class
@@ -440,7 +489,14 @@ public class TypedProtobufMessageSerializer(
             return DecompressAndDeserializeAsync(data, messageType, cancellationToken);
         }
 
-        return new ValueTask<object?>(DeserializeCore(data, messageType));
+        try
+        {
+            return new ValueTask<object?>(DeserializeCore(data, messageType));
+        }
+        catch (Exception ex)
+        {
+            return FromException<object?>(ex);
+        }
     }
 
     private async ValueTask<object?> DecompressAndDeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken)
