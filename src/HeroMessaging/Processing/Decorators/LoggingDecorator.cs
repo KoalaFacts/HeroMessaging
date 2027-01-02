@@ -15,6 +15,7 @@ public class LoggingDecorator(
     bool logPayload = false) : MessageProcessorDecorator(inner)
 {
     private readonly ILogger<LoggingDecorator> _logger = logger;
+    private readonly bool _isNullLogger = ReferenceEquals(logger, Microsoft.Extensions.Logging.Abstractions.NullLogger<LoggingDecorator>.Instance);
     private readonly TimeProvider _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     private readonly LogLevel _successLogLevel = successLogLevel;
     private readonly bool _logPayload = logPayload;
@@ -24,6 +25,11 @@ public class LoggingDecorator(
 
     public override ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
     {
+        if (_isNullLogger)
+        {
+            return _inner.ProcessAsync(message, context, cancellationToken);
+        }
+
         var debugEnabled = _logger.IsEnabled(LogLevel.Debug);
         var tracePayload = _logPayload && _logger.IsEnabled(LogLevel.Trace);
         var successEnabled = _logger.IsEnabled(_successLogLevel);

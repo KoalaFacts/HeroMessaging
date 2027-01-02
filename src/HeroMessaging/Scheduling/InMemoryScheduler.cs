@@ -21,10 +21,14 @@ namespace HeroMessaging.Scheduling;
 /// </remarks>
 public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
 {
+    private static readonly Task<IReadOnlyList<ScheduledMessageInfo>> EmptyPendingTask =
+        Task.FromResult<IReadOnlyList<ScheduledMessageInfo>>(Array.Empty<ScheduledMessageInfo>());
+    private static readonly Task<long> ZeroTask = Task.FromResult(0L);
     private readonly IMessageDeliveryHandler _deliveryHandler;
     private readonly TimeProvider _timeProvider;
     private readonly ConcurrentDictionary<Guid, ScheduledEntry> _scheduledMessages;
-    private readonly ConcurrentBag<Task> _backgroundTasks = [];
+    private readonly ConcurrentDictionary<long, Task> _activeTasks = new();
+    private long _nextTaskId;
     private readonly CancellationTokenSource _disposeCts = new();
 #if NET9_0_OR_GREATER
     private readonly Lock _disposeLock = new();
@@ -168,57 +172,62 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
     /// Executes get pending async.
     /// </summary>
 
+    internal int ActiveBackgroundTaskCount => _activeTasks.Count;
+
+    /// <summary>
+    /// Executes get pending async.
+    /// </summary>
     public Task<IReadOnlyList<ScheduledMessageInfo>> GetPendingAsync(
         ScheduledMessageQuery? query = null,
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
 
-        var entries = _scheduledMessages.Values
-            .Where(e => e.Status == ScheduledMessageStatus.Pending)
-            .Select(CreateMessageInfo);
+        if (_scheduledMessages.IsEmpty)
+            return EmptyPendingTask;
 
-        // Apply filters
-        if (query != null)
+        var offset = query?.Offset ?? 0;
+        var limit = query?.Limit ?? 0;
+        var skipped = 0;
+        List<ScheduledMessageInfo>? result = null;
+
+        foreach (var kvp in _scheduledMessages)
         {
-            if (query.Status.HasValue)
+            var entry = kvp.Value;
+            if (entry.Status != ScheduledMessageStatus.Pending)
+                continue;
+
+            if (query is not null)
             {
-                entries = entries.Where(e => e.Status == query.Status.Value);
+                if (query.Status.HasValue && entry.Status != query.Status.Value)
+                    continue;
+
+                if (!string.IsNullOrEmpty(query.Destination) && entry.ScheduledMessage.Options.Destination != query.Destination)
+                    continue;
+
+                if (!string.IsNullOrEmpty(query.MessageType) && entry.ScheduledMessage.Message.GetType().Name != query.MessageType)
+                    continue;
+
+                if (query.DeliverAfter.HasValue && entry.ScheduledMessage.DeliverAt < query.DeliverAfter.Value)
+                    continue;
+
+                if (query.DeliverBefore.HasValue && entry.ScheduledMessage.DeliverAt > query.DeliverBefore.Value)
+                    continue;
+
+                if (offset > 0 && skipped < offset)
+                {
+                    skipped++;
+                    continue;
+                }
             }
 
-            if (!string.IsNullOrEmpty(query.Destination))
-            {
-                entries = entries.Where(e => e.Destination == query.Destination);
-            }
+            (result ??= []).Add(CreateMessageInfo(entry));
 
-            if (!string.IsNullOrEmpty(query.MessageType))
-            {
-                entries = entries.Where(e => e.MessageType == query.MessageType);
-            }
-
-            if (query.DeliverAfter.HasValue)
-            {
-                entries = entries.Where(e => e.DeliverAt >= query.DeliverAfter.Value);
-            }
-
-            if (query.DeliverBefore.HasValue)
-            {
-                entries = entries.Where(e => e.DeliverAt <= query.DeliverBefore.Value);
-            }
-
-            if (query.Offset > 0)
-            {
-                entries = entries.Skip(query.Offset);
-            }
-
-            if (query.Limit > 0)
-            {
-                entries = entries.Take(query.Limit);
-            }
+            if (limit > 0 && result.Count >= limit)
+                break;
         }
 
-        var result = entries.ToList();
-        return Task.FromResult<IReadOnlyList<ScheduledMessageInfo>>(result);
+        return result is null ? EmptyPendingTask : Task.FromResult<IReadOnlyList<ScheduledMessageInfo>>(result);
     }
     /// <summary>
     /// Executes get pending count async.
@@ -228,8 +237,17 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
     {
         ThrowIfDisposed();
 
-        var count = _scheduledMessages.Values.Count(e => e.Status == ScheduledMessageStatus.Pending);
-        return Task.FromResult((long)count);
+        if (_scheduledMessages.IsEmpty)
+            return ZeroTask;
+
+        long count = 0;
+        foreach (var kvp in _scheduledMessages)
+        {
+            if (kvp.Value.Status == ScheduledMessageStatus.Pending)
+                count++;
+        }
+
+        return count == 0 ? ZeroTask : Task.FromResult(count);
     }
 
     private void TimerCallback(object? state)
@@ -237,9 +255,33 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
         if (state is Guid scheduleId)
         {
             // Execute delivery on thread pool to avoid blocking timer thread
-            // Track the task so we can wait for it during disposal
-            var deliveryTask = Task.Run(async () => await DeliverScheduledMessage(scheduleId));
-            _backgroundTasks.Add(deliveryTask);
+            // Track the task until completion so Dispose can drain active tasks without leaking finished ones.
+            TrackBackgroundTask(() => DeliverScheduledMessage(scheduleId));
+        }
+    }
+
+    private void TrackBackgroundTask(Func<Task> work)
+    {
+        var id = Interlocked.Increment(ref _nextTaskId);
+        var tracked = Task.Run(async () =>
+        {
+            try
+            {
+                await work().ConfigureAwait(false);
+            }
+            finally
+            {
+                _activeTasks.TryRemove(id, out _);
+            }
+        });
+
+        if (!tracked.IsCompleted)
+        {
+            _activeTasks[id] = tracked;
+            if (tracked.IsCompleted)
+            {
+                _activeTasks.TryRemove(id, out _);
+            }
         }
     }
 
@@ -270,24 +312,25 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
             {
                 entry.Timer?.Dispose();
 
-                // Clean up delivered or failed messages after a short delay
-                // Use the disposal token so cleanup tasks are cancelled when disposed
-                // Track this task so we can wait for it during disposal
-                var cleanupTask = Task.Run(async () =>
+                // Clean up delivered or failed messages after a short delay.
+                // Run the wrapper with CancellationToken.None so disposal cancellation still removes the entry
+                // and releases its active-task slot cleanly.
+                TrackBackgroundTask(async () =>
                 {
                     try
                     {
-                        await CompatibilityHelpers.DelayAsync(TimeSpan.FromSeconds(60), _timeProvider, _disposeCts.Token);
-
-                        _scheduledMessages.TryRemove(scheduleId, out _);
+                        await CompatibilityHelpers.DelayAsync(TimeSpan.FromSeconds(60), _timeProvider, _disposeCts.Token)
+                            .ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {
                         // Cleanup cancelled due to disposal - remove immediately
+                    }
+                    finally
+                    {
                         _scheduledMessages.TryRemove(scheduleId, out _);
                     }
-                }, _disposeCts.Token);
-                _backgroundTasks.Add(cleanupTask);
+                });
             }
         }
     }
@@ -336,20 +379,25 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
             _disposeCts.Cancel();
 
             // Dispose all timers to prevent new deliveries
-            foreach (var entry in _scheduledMessages.Values)
+            foreach (var kvp in _scheduledMessages)
             {
-                entry.Timer?.Dispose();
+                kvp.Value.Timer?.Dispose();
             }
 
-            // Wait for all background tasks (delivery and cleanup) to complete
+            // Wait for all active background tasks (delivery and cleanup) to complete
             // Use a hard grace period as user requested
-            var backgroundTasksSnapshot = _backgroundTasks.ToArray();
-            if (backgroundTasksSnapshot.Length > 0)
+            List<Task>? backgroundTasksSnapshot = null;
+            foreach (var kvp in _activeTasks)
+            {
+                (backgroundTasksSnapshot ??= []).Add(kvp.Value);
+            }
+
+            if (backgroundTasksSnapshot is not null)
             {
                 try
                 {
                     // Grace period: 10 seconds for all background tasks to complete after cancellation
-                    if (!Task.WaitAll(backgroundTasksSnapshot, TimeSpan.FromSeconds(10)))
+                    if (!Task.WaitAll([.. backgroundTasksSnapshot], TimeSpan.FromSeconds(10)))
                     {
                         // Timeout - some tasks didn't complete within grace period
                         // In production, we'd log this
@@ -361,6 +409,7 @@ public sealed class InMemoryScheduler : IMessageScheduler, IDisposable
                 }
             }
 
+            _activeTasks.Clear();
             _scheduledMessages.Clear();
             _disposeCts.Dispose();
         }

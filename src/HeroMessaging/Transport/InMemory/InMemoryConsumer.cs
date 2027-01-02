@@ -17,6 +17,7 @@ internal class InMemoryConsumer : ITransportConsumer
     private readonly ConsumerOptions _options;
     private readonly InMemoryTransport _transport;
     private readonly ITransportInstrumentation _instrumentation;
+    private readonly bool _hasInstrumentation;
     private readonly ILogger<InMemoryConsumer>? _logger;
     private readonly Channel<TransportEnvelope> _messageChannel;
     private readonly CancellationTokenSource _cts = new();
@@ -65,6 +66,7 @@ internal class InMemoryConsumer : ITransportConsumer
         _transport = transport ?? throw new ArgumentNullException(nameof(transport));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _instrumentation = instrumentation ?? NoOpTransportInstrumentation.Instance;
+        _hasInstrumentation = instrumentation is not null && instrumentation is not NoOpTransportInstrumentation;
         _logger = logger;
 
         if (options.ConcurrentMessageLimit < 1)
@@ -113,7 +115,9 @@ internal class InMemoryConsumer : ITransportConsumer
             if (_stopTask is null)
             {
                 IsActive = false;
-                var drained = _drained?.Task ?? Task.CompletedTask;
+                var drained = _outstandingDeliveries > 0
+                    ? (_drained ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)).Task
+                    : Task.CompletedTask;
                 _stopTask = Task.Run(() => StopCoreAsync(drained));
             }
 
@@ -135,20 +139,29 @@ internal class InMemoryConsumer : ITransportConsumer
         _transport.RemoveConsumer(ConsumerId);
     }
 
-    internal async Task DeliverMessageAsync(TransportEnvelope envelope, CancellationToken cancellationToken = default)
+    internal Task DeliverMessageAsync(TransportEnvelope envelope, CancellationToken cancellationToken = default)
     {
         lock (_stateLock)
         {
             if (!IsActive)
-                throw new ChannelClosedException();
+                return Task.FromException(new ChannelClosedException());
 
-            if (_outstandingDeliveries++ == 0)
-                _drained = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _outstandingDeliveries++;
         }
 
+        if (!cancellationToken.IsCancellationRequested && _messageChannel.Writer.TryWrite(envelope))
+        {
+            return Task.CompletedTask;
+        }
+
+        return DeliverMessageSlowAsync(envelope, cancellationToken);
+    }
+
+    private async Task DeliverMessageSlowAsync(TransportEnvelope envelope, CancellationToken cancellationToken)
+    {
         try
         {
-            await _messageChannel.Writer.WriteAsync(envelope, cancellationToken);
+            await _messageChannel.Writer.WriteAsync(envelope, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -182,7 +195,7 @@ internal class InMemoryConsumer : ITransportConsumer
         TaskCompletionSource<bool>? drained = null;
         lock (_stateLock)
         {
-            if (--_outstandingDeliveries == 0)
+            if (--_outstandingDeliveries == 0 && _drained is not null)
             {
                 drained = _drained;
                 _drained = null;
@@ -265,30 +278,45 @@ internal class InMemoryConsumer : ITransportConsumer
 
         try
         {
-            // Extract trace context from message headers
-            var parentContext = _instrumentation.ExtractTraceContext(envelope);
+            if (_hasInstrumentation)
+            {
+                // Extract trace context from message headers
+                var parentContext = _instrumentation.ExtractTraceContext(envelope);
 
-            // Start receive activity with extracted parent context
-            activity = _instrumentation.StartReceiveActivity(
-                envelope,
-                Source.Name,
-                _transport.Name,
-                ConsumerId,
-                parentContext);
+                // Start receive activity with extracted parent context
+                activity = _instrumentation.StartReceiveActivity(
+                    envelope,
+                    Source.Name,
+                    _transport.Name,
+                    ConsumerId,
+                    parentContext);
 
-            _instrumentation.AddEvent(activity, "receive.start");
-            _instrumentation.AddEvent(activity, "handler.start");
+                _instrumentation.AddEvent(activity, "receive.start");
+                _instrumentation.AddEvent(activity, "handler.start");
+            }
 
             var context = new MessageContext(_transport.Name, Source)
             {
-                Acknowledge = async (ct) =>
+                Acknowledge = (ct) =>
                 {
-                    BeginDisposition(ct);
-                    messageHandled = true;
-                    lock (_metricsLock)
-                        _metrics.MessagesAcknowledged++;
-                    _instrumentation.AddEvent(activity, "acknowledge");
-                    await Task.CompletedTask;
+                    try
+                    {
+                        BeginDisposition(ct);
+                        messageHandled = true;
+                        lock (_metricsLock)
+                            _metrics.MessagesAcknowledged++;
+                        if (_hasInstrumentation)
+                            _instrumentation.AddEvent(activity, "acknowledge");
+                        return Task.CompletedTask;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return Task.FromCanceled(ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        return Task.FromException(ex);
+                    }
                 },
                 Reject = (requeue, ct) =>
                 {
@@ -296,7 +324,8 @@ internal class InMemoryConsumer : ITransportConsumer
                     messageHandled = true;
                     lock (_metricsLock)
                         _metrics.MessagesRejected++;
-                    _instrumentation.AddEvent(activity, requeue ? "reject.requeue" : "reject.drop");
+                    if (_hasInstrumentation)
+                        _instrumentation.AddEvent(activity, requeue ? "reject.requeue" : "reject.drop");
                     if (requeue)
                     {
                         bool stopping;
@@ -336,27 +365,41 @@ internal class InMemoryConsumer : ITransportConsumer
 
                     deferRequested = true;
                     deferDelay = requestedDelay;
-                    _instrumentation.AddEvent(activity, "defer");
+                    if (_hasInstrumentation)
+                        _instrumentation.AddEvent(activity, "defer");
                     return Task.CompletedTask;
                 },
-                DeadLetter = async (reason, ct) =>
+                DeadLetter = (reason, ct) =>
                 {
-                    BeginDisposition(ct);
-                    messageHandled = true;
-                    lock (_metricsLock)
-                        _metrics.MessagesDeadLettered++;
-                    _instrumentation.AddEvent(activity, "deadletter",
-                    [
-                        new KeyValuePair<string, object?>("reason", reason ?? "unknown")
-                    ]);
-                    await Task.CompletedTask;
+                    try
+                    {
+                        BeginDisposition(ct);
+                        messageHandled = true;
+                        lock (_metricsLock)
+                            _metrics.MessagesDeadLettered++;
+                        if (_hasInstrumentation)
+                            _instrumentation.AddEvent(activity, "deadletter",
+                            [
+                                new KeyValuePair<string, object?>("reason", reason ?? "unknown")
+                            ]);
+                        return Task.CompletedTask;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        return Task.FromCanceled(ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        return Task.FromException(ex);
+                    }
                 }
             };
 
             // Invoke user handler
             await _handler(envelope, context, cancellationToken);
 
-            _instrumentation.AddEvent(activity, "handler.complete");
+            if (_hasInstrumentation)
+                _instrumentation.AddEvent(activity, "handler.complete");
 
             // Auto-acknowledge if configured and user didn't manually handle the message
             if (_options.AutoAcknowledge && !messageHandled)
@@ -372,18 +415,24 @@ internal class InMemoryConsumer : ITransportConsumer
                 UpdateAverageProcessingDuration(duration);
             }
 
-            var durationMs = duration.TotalMilliseconds;
-            _instrumentation.RecordReceiveDuration(_transport.Name, Source.Name, envelope.MessageType, durationMs);
-            _instrumentation.RecordOperation(_transport.Name, "receive", "success");
+            if (_hasInstrumentation)
+            {
+                var durationMs = duration.TotalMilliseconds;
+                _instrumentation.RecordReceiveDuration(_transport.Name, Source.Name, envelope.MessageType, durationMs);
+                _instrumentation.RecordOperation(_transport.Name, "receive", "success");
+            }
         }
         catch (Exception ex)
         {
             lock (_metricsLock)
                 _metrics.RecordFailure(ex.Message, _timeProvider);
 
-            // Record error
-            _instrumentation.RecordError(activity, ex);
-            _instrumentation.RecordOperation(_transport.Name, "receive", "failure");
+            if (_hasInstrumentation)
+            {
+                // Record error
+                _instrumentation.RecordError(activity, ex);
+                _instrumentation.RecordOperation(_transport.Name, "receive", "failure");
+            }
 
             // Retry logic - schedule retry asynchronously to avoid blocking other messages
             var retryCount = envelope.DeliveryCount;

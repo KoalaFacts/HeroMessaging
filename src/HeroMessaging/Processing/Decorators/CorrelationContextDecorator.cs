@@ -14,6 +14,7 @@ public class CorrelationContextDecorator(
     ILogger<CorrelationContextDecorator> logger) : MessageProcessorDecorator(inner)
 {
     private readonly ILogger<CorrelationContextDecorator> _logger = logger;
+    private readonly bool _isNullLogger = ReferenceEquals(logger, Microsoft.Extensions.Logging.Abstractions.NullLogger<CorrelationContextDecorator>.Instance);
     /// <summary>
     /// Executes process async.
     /// </summary>
@@ -27,7 +28,7 @@ public class CorrelationContextDecorator(
         ValueTask<ProcessingResult> pending;
         try
         {
-            if (_logger.IsEnabled(LogLevel.Debug))
+            if (!_isNullLogger && _logger.IsEnabled(LogLevel.Debug))
                 _logger.LogDebug(
                     "Processing message {MessageId} with CorrelationId={CorrelationId}, CausationId={CausationId}",
                     message.MessageId,
@@ -47,6 +48,11 @@ public class CorrelationContextDecorator(
             // Restore the caller's ExecutionContext immediately; async inner invocations already captured
             // the new correlation state in their own copy-on-write ExecutionContext before returning pending.
             correlationScope.Dispose();
+        }
+
+        if (_isNullLogger)
+        {
+            return pending;
         }
 
         if (pending.IsCompletedSuccessfully)
@@ -73,7 +79,7 @@ public class CorrelationContextDecorator(
     {
         var result = await pending.ConfigureAwait(false);
 
-        if (_logger.IsEnabled(LogLevel.Trace))
+        if (!_isNullLogger && _logger.IsEnabled(LogLevel.Trace))
         {
             _logger.LogTrace(
                 "Completed processing message {MessageId} in correlation {CorrelationId}",

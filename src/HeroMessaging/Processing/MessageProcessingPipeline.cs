@@ -62,6 +62,11 @@ public class MessageProcessingPipelineBuilder(IServiceProvider serviceProvider)
         _decorators.Add(processor =>
         {
             var logger = GetOrResolveLogger(ref _loggingLogger, _serviceProvider);
+            if (ReferenceEquals(logger, Microsoft.Extensions.Logging.Abstractions.NullLogger<LoggingDecorator>.Instance))
+            {
+                return processor;
+            }
+
             return new LoggingDecorator(processor, logger, GetTimeProvider(), successLevel, logPayload);
         });
         return this;

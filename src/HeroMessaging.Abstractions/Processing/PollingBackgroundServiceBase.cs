@@ -121,12 +121,13 @@ public abstract class PollingBackgroundServiceBase<TWorkItem> : IAsyncDisposable
             {
                 var workItems = await PollForWorkItemsAsync(cancellationToken).ConfigureAwait(false);
 
+                var hasWork = false;
                 foreach (var workItem in workItems)
                 {
+                    hasWork = true;
                     await _processingBlock.SendAsync(workItem, cancellationToken).ConfigureAwait(false);
                 }
 
-                var hasWork = workItems.Any();
                 var delay = GetPollingDelay(hasWork);
 
                 await DelayAsync(delay, cancellationToken).ConfigureAwait(false);

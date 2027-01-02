@@ -212,17 +212,25 @@ public sealed class BatchDecorator : MessageProcessorDecorator, IAsyncDisposable
     }
 
     /// <inheritdoc />
-    public override async ValueTask<ProcessingResult> ProcessAsync(
+    public override ValueTask<ProcessingResult> ProcessAsync(
         IMessage message,
         ProcessingContext context,
         CancellationToken cancellationToken = default)
     {
-        // If batching is disabled, process immediately
+        // If batching is disabled, process immediately without allocating an async state machine.
         if (!_options.Enabled)
         {
-            return await _inner.ProcessAsync(message, context, cancellationToken);
+            return _inner.ProcessAsync(message, context, cancellationToken);
         }
 
+        return EnqueueAndWaitAsync(message, context, cancellationToken);
+    }
+
+    private async ValueTask<ProcessingResult> EnqueueAndWaitAsync(
+        IMessage message,
+        ProcessingContext context,
+        CancellationToken cancellationToken)
+    {
         // Create completion source for this message
         var tcs = new TaskCompletionSource<ProcessingResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var item = new BatchItem(message, context, tcs, cancellationToken);
@@ -243,7 +251,7 @@ public sealed class BatchDecorator : MessageProcessorDecorator, IAsyncDisposable
         }
 
         // Wait for result
-        return await tcs.Task;
+        return await tcs.Task.ConfigureAwait(false);
     }
 
     /// <summary>
@@ -429,29 +437,37 @@ public sealed class BatchDecorator : MessageProcessorDecorator, IAsyncDisposable
             else
             {
                 // Parallel processing
-                var tasks = new List<Task>();
-                var semaphore = new SemaphoreSlim(_options.MaxDegreeOfParallelism);
+                var tasks = new List<Task>(batch.Count);
+                using var semaphore = new SemaphoreSlim(_options.MaxDegreeOfParallelism);
 
-                foreach (var item in batch)
+                try
                 {
-                    await semaphore.WaitAsync(_disposalCts.Token);
-
-                    var task = Task.Run(async () =>
+                    foreach (var item in batch)
                     {
-                        try
-                        {
-                            await ProcessSingleMessageAsync(item);
-                        }
-                        finally
-                        {
-                            semaphore.Release();
-                        }
-                    }, _disposalCts.Token);
+                        await semaphore.WaitAsync(_disposalCts.Token);
 
-                    tasks.Add(task);
+                        var task = Task.Run(async () =>
+                        {
+                            try
+                            {
+                                await ProcessSingleMessageAsync(item);
+                            }
+                            finally
+                            {
+                                semaphore.Release();
+                            }
+                        }, _disposalCts.Token);
+
+                        tasks.Add(task);
+                    }
                 }
-
-                await Task.WhenAll(tasks);
+                finally
+                {
+                    if (tasks.Count > 0)
+                    {
+                        await Task.WhenAll(tasks);
+                    }
+                }
             }
 
             var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;

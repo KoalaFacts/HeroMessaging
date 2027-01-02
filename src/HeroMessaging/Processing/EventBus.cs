@@ -61,6 +61,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
     private int _idleWorkers;
 
     private readonly ConcurrentDictionary<Type, EventTypeDispatch?> _eventDispatches = new();
+    private EventTypeDispatch? _lastEventDispatch;
     private readonly Func<Type, EventTypeDispatch?> _createEventDispatch;
     private readonly Func<Type, EventTypeDispatch?>? _createDynamicEventDispatch;
 
@@ -238,7 +239,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
 
         Interlocked.Increment(ref _publishedCount);
-        Interlocked.Exchange(ref _registeredHandlers, handlerCount);
+        UpdateRegisteredHandlers(handlerCount);
         return Task.CompletedTask;
     }
 
@@ -279,7 +280,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
 
         Interlocked.Increment(ref _publishedCount);
-        Interlocked.Exchange(ref _registeredHandlers, handlerCount);
+        UpdateRegisteredHandlers(handlerCount);
     }
 
     private Task PublishEnumerable(EventTypeDispatch dispatch, IEvent @event, IEnumerable<object?> handlers, CancellationToken cancellationToken)
@@ -319,7 +320,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             }
 
             Interlocked.Increment(ref _publishedCount);
-            Interlocked.Exchange(ref _registeredHandlers, handlerCount);
+            UpdateRegisteredHandlers(handlerCount);
             return Task.CompletedTask;
         }
         finally
@@ -369,7 +370,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             }
 
             Interlocked.Increment(ref _publishedCount);
-            Interlocked.Exchange(ref _registeredHandlers, handlerCount);
+            UpdateRegisteredHandlers(handlerCount);
         }
         finally
         {
@@ -559,7 +560,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
 
         Interlocked.Increment(ref _publishedCount);
-        Interlocked.Exchange(ref _registeredHandlers, nonNullCount);
+        UpdateRegisteredHandlers(nonNullCount);
 
         if (batch is null)
         {
@@ -614,7 +615,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             {
                 var receipt = HandleInlineFailure(dispatch, handlerType, syncException);
                 Interlocked.Increment(ref _publishedCount);
-                Interlocked.Exchange(ref _registeredHandlers, 1);
+                UpdateRegisteredHandlers(1);
                 return Task.FromResult(new EventPublishReceipt(messageId, [receipt], takeOwnership: true));
             }
 
@@ -625,13 +626,13 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                 {
                     ReleaseInlineSlot();
                     Interlocked.Increment(ref _publishedCount);
-                    Interlocked.Exchange(ref _registeredHandlers, 1);
+                    UpdateRegisteredHandlers(1);
                     return Task.FromResult(new EventPublishReceipt(messageId, handlerCache!.SingleSuccessReceiptList, success: true));
                 }
 
                 var receipt = FinishInlineWithPipeline(dispatch, handlerType, result);
                 Interlocked.Increment(ref _publishedCount);
-                Interlocked.Exchange(ref _registeredHandlers, 1);
+                UpdateRegisteredHandlers(1);
                 return Task.FromResult(new EventPublishReceipt(messageId, [receipt], takeOwnership: true));
             }
 
@@ -639,7 +640,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             var asyncBatch = new BatchReceiptState(messageId, asyncReceipts, initialRemaining: 2);
             _ = CompleteInlineAsync(asyncBatch, 0, dispatch, handlerType, processTask);
             Interlocked.Increment(ref _publishedCount);
-            Interlocked.Exchange(ref _registeredHandlers, 1);
+            UpdateRegisteredHandlers(1);
             asyncBatch.MarkAllScheduled();
             return cancellationToken.CanBeCanceled
                 ? asyncBatch.Task.WaitAsync(cancellationToken)
@@ -659,7 +660,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
 
         Interlocked.Increment(ref _publishedCount);
-        Interlocked.Exchange(ref _registeredHandlers, 1);
+        UpdateRegisteredHandlers(1);
         batch.MarkAllScheduled();
         return cancellationToken.CanBeCanceled
             ? batch.Task.WaitAsync(cancellationToken)
@@ -1253,10 +1254,33 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
     }
 
-    private EventTypeDispatch? GetEventDispatch(Type eventType) =>
-        _eventDispatches.TryGetValue(eventType, out var dispatch)
-            ? dispatch
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void UpdateRegisteredHandlers(int count)
+    {
+        if (Volatile.Read(ref _registeredHandlers) != count)
+        {
+            Interlocked.Exchange(ref _registeredHandlers, count);
+        }
+    }
+
+    private EventTypeDispatch? GetEventDispatch(Type eventType)
+    {
+        var last = Volatile.Read(ref _lastEventDispatch);
+        if (last is not null && ReferenceEquals(last.EventType, eventType))
+        {
+            return last;
+        }
+
+        var dispatch = _eventDispatches.TryGetValue(eventType, out var cached)
+            ? cached
             : _eventDispatches.GetOrAdd(eventType, _createEventDispatch);
+        if (dispatch is not null)
+        {
+            Volatile.Write(ref _lastEventDispatch, dispatch);
+        }
+
+        return dispatch;
+    }
 
     private EventTypeDispatch? CreateEventDispatch(Type eventType)
     {

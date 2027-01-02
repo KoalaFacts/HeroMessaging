@@ -10,6 +10,16 @@ namespace HeroMessaging.ErrorHandling;
 
 public class InMemoryDeadLetterQueue(ILogger<InMemoryDeadLetterQueue> logger, TimeProvider timeProvider) : IDeadLetterQueue
 {
+    private static readonly Task<bool> TrueTask = Task.FromResult(true);
+    private static readonly Task<bool> FalseTask = Task.FromResult(false);
+    private static readonly Task<long> ZeroTask = Task.FromResult(0L);
+
+    private static class EmptyDeadLetters<T> where T : IMessage
+    {
+        public static readonly Task<IEnumerable<DeadLetterEntry<T>>> Instance =
+            Task.FromResult<IEnumerable<DeadLetterEntry<T>>>(Array.Empty<DeadLetterEntry<T>>());
+    }
+
     private readonly ConcurrentDictionary<string, object> _deadLetters = new();
     /// <summary>
     /// Represents logger.
@@ -44,13 +54,32 @@ public class InMemoryDeadLetterQueue(ILogger<InMemoryDeadLetterQueue> logger, Ti
 
     public Task<IEnumerable<DeadLetterEntry<T>>> GetDeadLettersAsync<T>(int limit = 100, CancellationToken cancellationToken = default) where T : IMessage
     {
-        var entries = _deadLetters.Values
-            .OfType<DeadLetterEntry<T>>()
-            .Where(e => e.Status == DeadLetterStatus.Active)
-            .OrderByDescending(e => e.CreatedAt)
-            .Take(limit);
+        if (limit <= 0 || _deadLetters.IsEmpty)
+            return EmptyDeadLetters<T>.Instance;
 
-        return Task.FromResult(entries);
+        List<DeadLetterEntry<T>>? entries = null;
+        foreach (var kvp in _deadLetters)
+        {
+            if (kvp.Value is DeadLetterEntry<T> typed && typed.Status == DeadLetterStatus.Active)
+            {
+                (entries ??= []).Add(typed);
+            }
+        }
+
+        if (entries is null)
+            return EmptyDeadLetters<T>.Instance;
+
+        if (entries.Count > 1)
+        {
+            entries.Sort(static (left, right) => right.CreatedAt.CompareTo(left.CreatedAt));
+        }
+
+        if (entries.Count > limit)
+        {
+            entries.RemoveRange(limit, entries.Count - limit);
+        }
+
+        return Task.FromResult<IEnumerable<DeadLetterEntry<T>>>(entries);
     }
     /// <summary>
     /// Executes retry async.
@@ -70,11 +99,11 @@ public class InMemoryDeadLetterQueue(ILogger<InMemoryDeadLetterQueue> logger, Ti
                 _deadLetters[deadLetterId] = updatedEntry;
 
                 _logger.LogInformation("Dead letter entry {DeadLetterId} marked for retry", deadLetterId);
-                return Task.FromResult(true);
+                return TrueTask;
             }
         }
 
-        return Task.FromResult(false);
+        return FalseTask;
     }
     /// <summary>
     /// Executes discard async.
@@ -94,11 +123,11 @@ public class InMemoryDeadLetterQueue(ILogger<InMemoryDeadLetterQueue> logger, Ti
                 _deadLetters[deadLetterId] = updatedEntry;
 
                 _logger.LogInformation("Dead letter entry {DeadLetterId} discarded", deadLetterId);
-                return Task.FromResult(true);
+                return TrueTask;
             }
         }
 
-        return Task.FromResult(false);
+        return FalseTask;
     }
     /// <summary>
     /// Executes get dead letter count async.
@@ -106,11 +135,17 @@ public class InMemoryDeadLetterQueue(ILogger<InMemoryDeadLetterQueue> logger, Ti
 
     public Task<long> GetDeadLetterCountAsync(CancellationToken cancellationToken = default)
     {
-        var count = _deadLetters.Values
-            .Cast<IDeadLetterEntry>()
-            .Count(e => e.Status == DeadLetterStatus.Active);
+        if (_deadLetters.IsEmpty)
+            return ZeroTask;
 
-        return Task.FromResult((long)count);
+        long count = 0;
+        foreach (var kvp in _deadLetters)
+        {
+            if (((IDeadLetterEntry)kvp.Value).Status == DeadLetterStatus.Active)
+                count++;
+        }
+
+        return count == 0 ? ZeroTask : Task.FromResult(count);
     }
     /// <summary>
     /// Executes get statistics async.
@@ -118,28 +153,51 @@ public class InMemoryDeadLetterQueue(ILogger<InMemoryDeadLetterQueue> logger, Ti
 
     public Task<DeadLetterStatistics> GetStatisticsAsync(CancellationToken cancellationToken = default)
     {
-        var allEntries = _deadLetters.Values.Cast<IDeadLetterEntry>().ToList();
+        var countByComponent = new Dictionary<string, long>();
+        var countByReason = new Dictionary<string, long>();
+        var totalCount = 0;
+        var activeCount = 0;
+        var retriedCount = 0;
+        var discardedCount = 0;
+        DateTimeOffset? oldest = null;
+        DateTimeOffset? newest = null;
 
-        var countByComponent = allEntries
-            .GroupBy(e => e.Context.Component)
-            .ToDictionary(g => g.Key, g => (long)g.Count());
+        foreach (var kvp in _deadLetters)
+        {
+            var entry = (IDeadLetterEntry)kvp.Value;
+            totalCount++;
 
-        var countByReason = allEntries
-            .GroupBy(e => e.Context.Reason.Length > 50
-                ? e.Context.Reason[..50] + "..."
-                : e.Context.Reason)
-            .ToDictionary(g => g.Key, g => (long)g.Count());
+            if (entry.Status == DeadLetterStatus.Active)
+                activeCount++;
+            else if (entry.Status == DeadLetterStatus.Retried)
+                retriedCount++;
+            else if (entry.Status == DeadLetterStatus.Discarded)
+                discardedCount++;
+
+            var component = entry.Context.Component;
+            countByComponent[component] = countByComponent.TryGetValue(component, out var compCount) ? compCount + 1 : 1;
+
+            var rawReason = entry.Context.Reason;
+            var reasonKey = rawReason.Length > 50 ? rawReason[..50] + "..." : rawReason;
+            countByReason[reasonKey] = countByReason.TryGetValue(reasonKey, out var reasonCount) ? reasonCount + 1 : 1;
+
+            var createdAt = entry.CreatedAt;
+            if (!oldest.HasValue || createdAt < oldest.Value)
+                oldest = createdAt;
+            if (!newest.HasValue || createdAt > newest.Value)
+                newest = createdAt;
+        }
 
         var stats = new DeadLetterStatistics
         {
-            TotalCount = allEntries.Count,
-            ActiveCount = allEntries.Count(e => e.Status == DeadLetterStatus.Active),
-            RetriedCount = allEntries.Count(e => e.Status == DeadLetterStatus.Retried),
-            DiscardedCount = allEntries.Count(e => e.Status == DeadLetterStatus.Discarded),
+            TotalCount = totalCount,
+            ActiveCount = activeCount,
+            RetriedCount = retriedCount,
+            DiscardedCount = discardedCount,
             CountByComponent = countByComponent,
             CountByReason = countByReason,
-            OldestEntry = allEntries.Any() ? allEntries.Min(e => e.CreatedAt) : null,
-            NewestEntry = allEntries.Any() ? allEntries.Max(e => e.CreatedAt) : null
+            OldestEntry = oldest,
+            NewestEntry = newest
         };
 
         return Task.FromResult(stats);

@@ -12,6 +12,11 @@ namespace HeroMessaging.Scheduling;
 /// </remarks>
 public sealed class InMemoryScheduledMessageStorage : IScheduledMessageStorage
 {
+    private static readonly Task<IReadOnlyList<ScheduledMessageEntry>> EmptyEntriesTask =
+        Task.FromResult<IReadOnlyList<ScheduledMessageEntry>>(Array.Empty<ScheduledMessageEntry>());
+    private static readonly Task<long> ZeroTask = Task.FromResult(0L);
+    private static readonly Task<bool> TrueTask = Task.FromResult(true);
+    private static readonly Task<bool> FalseTask = Task.FromResult(false);
     private readonly ConcurrentDictionary<Guid, ScheduledMessageEntry> _storage;
     private readonly TimeProvider _timeProvider;
     /// <summary>
@@ -55,12 +60,35 @@ public sealed class InMemoryScheduledMessageStorage : IScheduledMessageStorage
         int limit = 100,
         CancellationToken cancellationToken = default)
     {
-        var dueMessages = _storage.Values
-            .Where(e => e.Status == ScheduledMessageStatus.Pending && e.Message.DeliverAt <= asOf)
-            .OrderBy(e => e.Message.DeliverAt)
-            .ThenByDescending(e => e.Message.Options.Priority)
-            .Take(limit)
-            .ToList();
+        if (limit <= 0 || _storage.IsEmpty)
+            return EmptyEntriesTask;
+
+        List<ScheduledMessageEntry>? dueMessages = null;
+        foreach (var kvp in _storage)
+        {
+            var entry = kvp.Value;
+            if (entry.Status == ScheduledMessageStatus.Pending && entry.Message.DeliverAt <= asOf)
+            {
+                (dueMessages ??= []).Add(entry);
+            }
+        }
+
+        if (dueMessages is null)
+            return EmptyEntriesTask;
+
+        if (dueMessages.Count > 1)
+        {
+            dueMessages.Sort(static (left, right) =>
+            {
+                var deliverCmp = left.Message.DeliverAt.CompareTo(right.Message.DeliverAt);
+                return deliverCmp != 0 ? deliverCmp : right.Message.Options.Priority.CompareTo(left.Message.Options.Priority);
+            });
+        }
+
+        if (dueMessages.Count > limit)
+        {
+            dueMessages.RemoveRange(limit, dueMessages.Count - limit);
+        }
 
         return Task.FromResult<IReadOnlyList<ScheduledMessageEntry>>(dueMessages);
     }
@@ -86,11 +114,11 @@ public sealed class InMemoryScheduledMessageStorage : IScheduledMessageStorage
             {
                 entry.Status = ScheduledMessageStatus.Cancelled;
                 entry.LastUpdated = _timeProvider.GetUtcNow();
-                return Task.FromResult(true);
+                return TrueTask;
             }
         }
 
-        return Task.FromResult(false);
+        return FalseTask;
     }
     /// <summary>
     /// Executes mark delivered async.
@@ -100,13 +128,14 @@ public sealed class InMemoryScheduledMessageStorage : IScheduledMessageStorage
     {
         if (_storage.TryGetValue(scheduleId, out var entry))
         {
+            var now = _timeProvider.GetUtcNow();
             entry.Status = ScheduledMessageStatus.Delivered;
-            entry.DeliveredAt = _timeProvider.GetUtcNow();
-            entry.LastUpdated = _timeProvider.GetUtcNow();
-            return Task.FromResult(true);
+            entry.DeliveredAt = now;
+            entry.LastUpdated = now;
+            return TrueTask;
         }
 
-        return Task.FromResult(false);
+        return FalseTask;
     }
     /// <summary>
     /// Executes mark failed async.
@@ -119,10 +148,10 @@ public sealed class InMemoryScheduledMessageStorage : IScheduledMessageStorage
             entry.Status = ScheduledMessageStatus.Failed;
             entry.ErrorMessage = error;
             entry.LastUpdated = _timeProvider.GetUtcNow();
-            return Task.FromResult(true);
+            return TrueTask;
         }
 
-        return Task.FromResult(false);
+        return FalseTask;
     }
     /// <summary>
     /// Executes get pending count async.
@@ -130,8 +159,17 @@ public sealed class InMemoryScheduledMessageStorage : IScheduledMessageStorage
 
     public Task<long> GetPendingCountAsync(CancellationToken cancellationToken = default)
     {
-        var count = _storage.Values.Count(e => e.Status == ScheduledMessageStatus.Pending);
-        return Task.FromResult((long)count);
+        if (_storage.IsEmpty)
+            return ZeroTask;
+
+        long count = 0;
+        foreach (var kvp in _storage)
+        {
+            if (kvp.Value.Status == ScheduledMessageStatus.Pending)
+                count++;
+        }
+
+        return count == 0 ? ZeroTask : Task.FromResult(count);
     }
     /// <summary>
     /// Executes query async.
@@ -143,47 +181,46 @@ public sealed class InMemoryScheduledMessageStorage : IScheduledMessageStorage
     {
         if (query == null) throw new ArgumentNullException(nameof(query));
 
-        var results = _storage.Values.AsEnumerable();
+        if (_storage.IsEmpty)
+            return EmptyEntriesTask;
 
-        // Apply filters
-        if (query.Status.HasValue)
+        var offset = query.Offset;
+        var limit = query.Limit;
+        var skipped = 0;
+        List<ScheduledMessageEntry>? list = null;
+
+        foreach (var kvp in _storage)
         {
-            results = results.Where(e => e.Status == query.Status.Value);
+            var entry = kvp.Value;
+
+            if (query.Status.HasValue && entry.Status != query.Status.Value)
+                continue;
+
+            if (!string.IsNullOrEmpty(query.Destination) && entry.Message.Options.Destination != query.Destination)
+                continue;
+
+            if (!string.IsNullOrEmpty(query.MessageType) && entry.Message.Message.GetType().Name != query.MessageType)
+                continue;
+
+            if (query.DeliverAfter.HasValue && entry.Message.DeliverAt < query.DeliverAfter.Value)
+                continue;
+
+            if (query.DeliverBefore.HasValue && entry.Message.DeliverAt > query.DeliverBefore.Value)
+                continue;
+
+            if (offset > 0 && skipped < offset)
+            {
+                skipped++;
+                continue;
+            }
+
+            (list ??= []).Add(entry);
+
+            if (limit > 0 && list.Count >= limit)
+                break;
         }
 
-        if (!string.IsNullOrEmpty(query.Destination))
-        {
-            results = results.Where(e => e.Message.Options.Destination == query.Destination);
-        }
-
-        if (!string.IsNullOrEmpty(query.MessageType))
-        {
-            results = results.Where(e => e.Message.Message.GetType().Name == query.MessageType);
-        }
-
-        if (query.DeliverAfter.HasValue)
-        {
-            results = results.Where(e => e.Message.DeliverAt >= query.DeliverAfter.Value);
-        }
-
-        if (query.DeliverBefore.HasValue)
-        {
-            results = results.Where(e => e.Message.DeliverAt <= query.DeliverBefore.Value);
-        }
-
-        // Apply paging
-        if (query.Offset > 0)
-        {
-            results = results.Skip(query.Offset);
-        }
-
-        if (query.Limit > 0)
-        {
-            results = results.Take(query.Limit);
-        }
-
-        var list = results.ToList();
-        return Task.FromResult<IReadOnlyList<ScheduledMessageEntry>>(list);
+        return list is null ? EmptyEntriesTask : Task.FromResult<IReadOnlyList<ScheduledMessageEntry>>(list);
     }
     /// <summary>
     /// Executes cleanup async.
@@ -191,21 +228,21 @@ public sealed class InMemoryScheduledMessageStorage : IScheduledMessageStorage
 
     public Task<long> CleanupAsync(DateTimeOffset olderThan, CancellationToken cancellationToken = default)
     {
-        var toRemove = _storage.Values
-            .Where(e => (e.Status == ScheduledMessageStatus.Delivered || e.Status == ScheduledMessageStatus.Cancelled)
-                        && e.LastUpdated < olderThan)
-            .Select(e => e.ScheduleId)
-            .ToList();
+        if (_storage.IsEmpty)
+            return ZeroTask;
 
-        var removed = 0;
-        foreach (var scheduleId in toRemove)
+        long removed = 0;
+        foreach (var kvp in _storage)
         {
-            if (_storage.TryRemove(scheduleId, out _))
+            var entry = kvp.Value;
+            if ((entry.Status == ScheduledMessageStatus.Delivered || entry.Status == ScheduledMessageStatus.Cancelled)
+                && entry.LastUpdated < olderThan
+                && _storage.TryRemove(kvp.Key, out _))
             {
                 removed++;
             }
         }
 
-        return Task.FromResult((long)removed);
+        return removed == 0 ? ZeroTask : Task.FromResult(removed);
     }
 }

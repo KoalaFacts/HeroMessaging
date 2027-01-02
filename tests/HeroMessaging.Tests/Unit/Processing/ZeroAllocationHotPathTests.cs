@@ -11,15 +11,26 @@ using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Policies;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Queries;
+using HeroMessaging.Abstractions.Sagas;
+using HeroMessaging.Abstractions.Scheduling;
 using HeroMessaging.Abstractions.Storage;
+using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Abstractions.Validation;
+using HeroMessaging.Choreography;
+using HeroMessaging.ErrorHandling;
 using HeroMessaging.Idempotency;
 using HeroMessaging.Idempotency.Decorators;
+using HeroMessaging.Idempotency.Storage;
+using HeroMessaging.Orchestration;
 using HeroMessaging.Processing;
 using HeroMessaging.Processing.Decorators;
+using HeroMessaging.Scheduling;
 using HeroMessaging.Storage;
+using HeroMessaging.Transport.InMemory;
+using HeroMessaging.Validation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace HeroMessaging.Tests.Unit.Processing;
@@ -738,6 +749,252 @@ public sealed class ZeroAllocationHotPathTests
         Assert.Equal(highFirst.MessageId, (await queue.DequeueAsync("orders", ct))!.Message.MessageId);
         Assert.Equal(highSecond.MessageId, (await queue.DequeueAsync("orders", ct))!.Message.MessageId);
         Assert.Equal(low.MessageId, (await queue.DequeueAsync("orders", ct))!.Message.MessageId);
+    }
+
+    [Fact]
+    public async Task RequiredFieldsValidator_ValidMessage_AllocatesZeroBytes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var validator = new RequiredFieldsValidator();
+        var valid = new ValidPingMessage();
+        var invalid = new RequiredPropertyMessage();
+
+        var invalidVt = validator.ValidateAsync(invalid, ct);
+        Assert.True(invalidVt.IsCompletedSuccessfully);
+        Assert.False((await invalidVt).IsValid);
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            var warmupVt = validator.ValidateAsync(valid, ct);
+            Assert.True(warmupVt.IsCompletedSuccessfully);
+            Assert.True((await warmupVt).IsValid);
+        }
+
+        ValueTask<ValidationResult> last = default;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            last = validator.ValidateAsync(valid, ct);
+            Assert.True(last.IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+        Assert.True((await last).IsValid);
+    }
+
+    [Fact]
+    public async Task BatchDecorator_Disabled_AllocatesZeroBytes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var decorator = await BatchDecorator.CreateAsync(
+            new SyncSuccessProcessor(),
+            new BatchProcessingOptions { Enabled = false },
+            NullLogger<BatchDecorator>.Instance,
+            TimeProvider.System,
+            ct);
+        var message = new PingEvent();
+        var context = new ProcessingContext("Test");
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(decorator.ProcessAsync(message, context, ct).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            var vt = decorator.ProcessAsync(message, context, ct);
+            Assert.True(vt.IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void InMemoryRemainingStores_EmptyScansAndCleanup_AllocateZeroBytes()
+    {
+        var idempotencyStore = new InMemoryIdempotencyStore(TimeProvider.System);
+        var scheduledStorage = new InMemoryScheduledMessageStorage(TimeProvider.System);
+        var sagaRepo = new InMemorySagaRepository<TestSaga>(TimeProvider.System);
+        var dlq = new InMemoryDeadLetterQueue(NullLogger<InMemoryDeadLetterQueue>.Instance, TimeProvider.System);
+        var asOf = DateTimeOffset.UtcNow;
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(idempotencyStore.CleanupExpiredAsync(CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(scheduledStorage.GetDueAsync(asOf, 10, CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(scheduledStorage.GetPendingCountAsync(CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(scheduledStorage.CleanupAsync(asOf, CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(sagaRepo.FindByStateAsync("Running", CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(sagaRepo.FindStaleAsync(TimeSpan.FromMinutes(1), CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(dlq.GetDeadLetterCountAsync(CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(dlq.GetDeadLettersAsync<PingEvent>(10, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            Assert.True(idempotencyStore.CleanupExpiredAsync(CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(scheduledStorage.GetDueAsync(asOf, 10, CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(scheduledStorage.GetPendingCountAsync(CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(scheduledStorage.CleanupAsync(asOf, CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(sagaRepo.FindByStateAsync("Running", CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(sagaRepo.FindStaleAsync(TimeSpan.FromMinutes(1), CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(dlq.GetDeadLetterCountAsync(CancellationToken.None).IsCompletedSuccessfully);
+            Assert.True(dlq.GetDeadLettersAsync<PingEvent>(10, CancellationToken.None).IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public async Task InMemoryTransport_SyncSendAndTopicPublish_DrainCleanlyOnStop()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var transport = new InMemoryTransport(new InMemoryTransportOptions(), TimeProvider.System);
+        await transport.ConnectAsync(ct);
+
+        var queue = TransportAddress.Queue("wave9-queue");
+        var topic = TransportAddress.Topic("wave9-topic");
+        var queueCount = 0;
+        var topicCount = 0;
+        var queueDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var topicDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var qConsumer = await transport.SubscribeAsync(queue, (_, _, _) =>
+        {
+            if (Interlocked.Increment(ref queueCount) == 5) queueDone.TrySetResult();
+            return Task.CompletedTask;
+        }, new ConsumerOptions { AutoAcknowledge = true }, ct);
+
+        var tConsumer = await transport.SubscribeAsync(topic, (_, _, _) =>
+        {
+            if (Interlocked.Increment(ref topicCount) == 5) topicDone.TrySetResult();
+            return Task.CompletedTask;
+        }, new ConsumerOptions { AutoAcknowledge = true }, ct);
+
+        var envelope = new TransportEnvelope("Ping", ReadOnlyMemory<byte>.Empty);
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.True(transport.SendAsync(queue, envelope, ct).IsCompletedSuccessfully);
+            Assert.True(transport.PublishAsync(topic, envelope, ct).IsCompletedSuccessfully);
+        }
+
+        await Task.WhenAll(queueDone.Task, topicDone.Task).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await qConsumer.StopAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        await tConsumer.StopAsync(ct).WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.Equal(5, qConsumer.GetMetrics().MessagesAcknowledged);
+        Assert.Equal(5, tConsumer.GetMetrics().MessagesAcknowledged);
+    }
+
+    [Fact]
+    public async Task InMemoryScheduler_CompletedDeliveries_DoNotLeakBackgroundTasks()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var handler = new SignalDeliveryHandler();
+        using var scheduler = new InMemoryScheduler(handler, timeProvider);
+
+        var result = await scheduler.ScheduleAsync(new PingEvent(), TimeSpan.Zero, cancellationToken: ct);
+        Assert.True(result.Success);
+        await handler.Delivered.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        // Wait briefly for the delivery task's finally block to register the cleanup delay, then advance past 60s.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (scheduler.ActiveBackgroundTaskCount == 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(5, ct);
+        }
+
+        timeProvider.Advance(TimeSpan.FromSeconds(61));
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (scheduler.ActiveBackgroundTaskCount > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(5, ct);
+        }
+
+        Assert.Equal(0, scheduler.ActiveBackgroundTaskCount);
+    }
+
+    [Fact]
+    public async Task EventBus_CorrelationContext_PreservesValuesAcrossAsyncYield()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var captured = new TaskCompletionSource<(string? Corr, string? MsgId, CorrelationState? State)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var provider = new ServiceCollection()
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton<IEventHandler<PingEvent>>(new DelegateEventHandler(async msg =>
+            {
+                await Task.Yield();
+                captured.TrySetResult((CorrelationContext.CurrentCorrelationId, CorrelationContext.CurrentMessageId, CorrelationContext.Current));
+            }))
+            .BuildServiceProvider();
+        await using var bus = new EventBus(provider, NullLogger<EventBus>.Instance);
+        var message = new PingEvent();
+
+        var receipt = await bus.PublishAndWaitAsync(message, ct);
+        Assert.True(receipt.Success);
+        var (corr, msgId, state) = await captured.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        var expected = message.MessageId.ToString();
+        Assert.Equal(expected, msgId);
+        Assert.Equal(expected, corr);
+        Assert.NotNull(state);
+        Assert.Equal(expected, state.MessageId);
+        Assert.Equal(expected, state.CorrelationId);
+    }
+
+    private sealed class ValidPingMessage : IMessage
+    {
+        public Guid MessageId { get; } = Guid.NewGuid();
+        public DateTimeOffset Timestamp { get; } = DateTimeOffset.UtcNow;
+        public string? CorrelationId => null;
+        public string? CausationId => null;
+        public Dictionary<string, object>? Metadata => null;
+    }
+
+    private sealed class RequiredPropertyMessage : IMessage
+    {
+        public Guid MessageId { get; } = Guid.NewGuid();
+        public DateTimeOffset Timestamp { get; } = DateTimeOffset.UtcNow;
+        public string? CorrelationId => null;
+        public string? CausationId => null;
+        public Dictionary<string, object>? Metadata => null;
+
+        [Required]
+        public string? Name { get; set; }
+    }
+
+    private sealed class TestSaga : ISaga
+    {
+        public Guid CorrelationId { get; set; } = Guid.NewGuid();
+        public string CurrentState { get; set; } = "Initial";
+        public DateTimeOffset CreatedAt { get; set; }
+        public DateTimeOffset UpdatedAt { get; set; }
+        public bool IsCompleted { get; set; }
+        public int Version { get; set; }
+    }
+
+    private sealed class SignalDeliveryHandler : IMessageDeliveryHandler
+    {
+        private readonly TaskCompletionSource _delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task Delivered => _delivered.Task;
+
+        public Task DeliverAsync(ScheduledMessage scheduledMessage, CancellationToken cancellationToken = default)
+        {
+            _delivered.TrySetResult();
+            return Task.CompletedTask;
+        }
+
+        public Task HandleDeliveryFailureAsync(Guid scheduleId, Exception exception, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
+
+    private sealed class DelegateEventHandler(Func<PingEvent, Task> execute) : IEventHandler<PingEvent>
+    {
+        public Task HandleAsync(PingEvent message, CancellationToken cancellationToken = default) => execute(message);
     }
 
     private sealed class SingleUseValueTaskProcessor : IMessageProcessor, IValueTaskSource<ProcessingResult>
