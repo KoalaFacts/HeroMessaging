@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 #if NET8_0_OR_GREATER
 using System.Diagnostics.CodeAnalysis;
 #endif
+using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Storage;
 
 namespace HeroMessaging.Utilities;
@@ -12,6 +13,7 @@ namespace HeroMessaging.Utilities;
 /// </summary>
 public sealed class DefaultMessageTypeResolver : IMessageTypeResolver
 {
+    private const int MaxCacheEntries = 4096;
     private readonly IMessageTypeResolver? _primaryResolver;
     private readonly Func<string, Type?>? _fallbackResolver;
     private readonly ConcurrentDictionary<string, Type?> _cache = new(StringComparer.Ordinal);
@@ -80,11 +82,26 @@ public sealed class DefaultMessageTypeResolver : IMessageTypeResolver
             return null;
         }
 
-        return _cache.GetOrAdd(typeName, _fallbackResolver);
+        if (_cache.TryGetValue(typeName, out var cached))
+        {
+            return cached;
+        }
+
+        var fallbackResolved = _fallbackResolver(typeName);
+        if (_cache.Count < MaxCacheEntries)
+        {
+            _cache.TryAdd(typeName, fallbackResolved);
+        }
+
+        return fallbackResolved;
     }
 
 #if NET8_0_OR_GREATER
     [RequiresUnreferencedCode("Fallback resolution uses Type.GetType(string). Use RegisteredMessageTypeResolver or AddGeneratedMessageTypeResolver() for NativeAOT.")]
 #endif
-    private static Type? ResolveByTypeName(string typeName) => Type.GetType(typeName);
+    private static Type? ResolveByTypeName(string typeName)
+    {
+        var type = Type.GetType(typeName);
+        return type is not null && typeof(IMessage).IsAssignableFrom(type) ? type : null;
+    }
 }

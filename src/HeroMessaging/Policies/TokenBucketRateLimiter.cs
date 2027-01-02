@@ -106,11 +106,14 @@ public sealed class TokenBucketRateLimiter : IRateLimiter, IDisposable
 
         if (_scopedBuckets != null)
         {
-            foreach (var kvp in _scopedBuckets)
+            lock (_evictionLock)
             {
-                kvp.Value.Dispose();
+                foreach (var kvp in _scopedBuckets)
+                {
+                    kvp.Value.Dispose();
+                }
+                _scopedBuckets.Clear();
             }
-            _scopedBuckets.Clear();
         }
     }
 
@@ -129,6 +132,11 @@ public sealed class TokenBucketRateLimiter : IRateLimiter, IDisposable
 
         lock (_evictionLock)
         {
+            if (Volatile.Read(ref _disposed))
+            {
+                return _globalBucket;
+            }
+
             if (_scopedBuckets.TryGetValue(key, out existing))
             {
                 existing.Touch();

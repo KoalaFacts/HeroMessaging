@@ -192,17 +192,24 @@ public class SqlServerOutboxStorage : IOutboxStorage
         using var connection = new SqlConnection(_options.ConnectionString);
         await connection.OpenAsync();
 
-        // Create schema if it doesn't exist
+        // Create schema if it doesn't exist (safe under concurrent initialization)
         var createSchemaSql = $"""
-            IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = '{_options.Schema}')
-            BEGIN
-                EXEC('CREATE SCHEMA [{_options.Schema}]')
-            END
+            BEGIN TRY
+                IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = @SchemaName)
+                BEGIN
+                    EXEC('CREATE SCHEMA [{_options.Schema}]')
+                END
+            END TRY
+            BEGIN CATCH
+                IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = @SchemaName)
+                    THROW;
+            END CATCH
             """;
 
         using (var schemaCommand = new SqlCommand(createSchemaSql, connection))
         {
             schemaCommand.CommandTimeout = _options.CommandTimeout;
+            schemaCommand.Parameters.AddWithValue("@SchemaName", _options.Schema);
             await schemaCommand.ExecuteNonQueryAsync();
         }
 
@@ -265,11 +272,12 @@ public class SqlServerOutboxStorage : IOutboxStorage
                 VALUES (@Id, @MessagePayload, @MessageType, @Status, @RetryCount, @CreatedAt, @NextRetryAt)
                 """;
 
+            var messageType = message.GetType();
             using var command = new SqlCommand(sql, connection, _sharedTransaction);
             command.CommandTimeout = _options.CommandTimeout;
             command.Parameters.Add("@Id", SqlDbType.NVarChar, 100).Value = entry.Id;
-            command.Parameters.Add("@MessagePayload", SqlDbType.NVarChar, -1).Value = _jsonSerializer.SerializeToString(message, _jsonOptions);
-            command.Parameters.Add("@MessageType", SqlDbType.NVarChar, 500).Value = message.GetType().FullName ?? "Unknown";
+            command.Parameters.Add("@MessagePayload", SqlDbType.NVarChar, -1).Value = _jsonSerializer.SerializeToString(message, messageType, _jsonOptions);
+            command.Parameters.Add("@MessageType", SqlDbType.NVarChar, 500).Value = messageType.AssemblyQualifiedName ?? messageType.FullName ?? "Unknown";
             command.Parameters.Add("@Status", SqlDbType.Int).Value = (int)entry.Status;
             command.Parameters.Add("@RetryCount", SqlDbType.Int).Value = entry.RetryCount;
             command.Parameters.Add("@CreatedAt", SqlDbType.DateTimeOffset).Value = entry.CreatedAt;
@@ -343,11 +351,47 @@ public class SqlServerOutboxStorage : IOutboxStorage
         }
 
         var entries = new List<OutboxEntry>();
+        List<(string Id, string Error)>? poisonRows = null;
 
-        using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        using (var reader = await command.ExecuteReaderAsync(cancellationToken))
         {
-            entries.Add(MapToEntry(reader));
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var id = reader.GetString(reader.GetOrdinal("Id"));
+                try
+                {
+                    var entry = MapToEntry(reader);
+                    if (entry.Message is null)
+                    {
+                        (poisonRows ??= []).Add((id, $"Unable to resolve or deserialize outbox message type: {reader.GetString(reader.GetOrdinal("MessageType"))}"));
+                        continue;
+                    }
+                    entries.Add(entry);
+                }
+                catch (Exception ex)
+                {
+                    (poisonRows ??= []).Add((id, ex.Message));
+                }
+            }
+        }
+
+        if (poisonRows is not null)
+        {
+            var failSql = $"""
+                UPDATE {_tableName}
+                SET Status = @FailedStatus, LastError = @Error
+                WHERE Id = @Id AND Status = @PendingStatus
+                """;
+            foreach (var (poisonId, poisonError) in poisonRows)
+            {
+                using var failCommand = new SqlCommand(failSql, connection, transaction);
+                failCommand.CommandTimeout = _options.CommandTimeout;
+                failCommand.Parameters.Add("@FailedStatus", SqlDbType.Int).Value = (int)OutboxStatus.Failed;
+                failCommand.Parameters.Add("@PendingStatus", SqlDbType.Int).Value = (int)OutboxStatus.Pending;
+                failCommand.Parameters.Add("@Error", SqlDbType.NVarChar, -1).Value = poisonError;
+                failCommand.Parameters.Add("@Id", SqlDbType.NVarChar, 100).Value = poisonId;
+                await failCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
         }
 
         await SqlServerCompat.CommitAsync(transaction, cancellationToken);
@@ -376,6 +420,7 @@ public class SqlServerOutboxStorage : IOutboxStorage
 
         var entries = new List<OutboxEntry>();
         var messageIds = new List<string>();
+        List<(string Id, string Error)>? poisonRows = null;
 
         using (var selectCommand = new SqlCommand(selectSql, connection, transaction))
         {
@@ -388,34 +433,70 @@ public class SqlServerOutboxStorage : IOutboxStorage
             while (await reader.ReadAsync(cancellationToken))
             {
                 var id = reader.GetString(0);
-                messageIds.Add(id);
-
                 var messagePayload = reader.GetString(1);
                 var messageType = reader.GetString(2);
 
-                // Deserialize message dynamically
-                var type = _typeResolver.Resolve(messageType);
                 IMessage? message = null;
-                if (type != null)
+                string? poisonError = null;
+                try
                 {
-                    message = _jsonSerializer.DeserializeFromString(messagePayload, type, _jsonOptions) as IMessage;
+                    var type = _typeResolver.Resolve(messageType);
+                    if (type is null)
+                    {
+                        poisonError = $"Unable to resolve outbox message type: {messageType}";
+                    }
+                    else
+                    {
+                        message = _jsonSerializer.DeserializeFromString(messagePayload, type, _jsonOptions) as IMessage;
+                        if (message is null)
+                        {
+                            poisonError = $"Unable to deserialize outbox message type: {messageType}";
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    poisonError = ex.Message;
                 }
 
-                if (message != null)
+                if (message is null)
                 {
-                    entries.Add(new OutboxEntry
-                    {
-                        Id = id,
-                        Message = message,
-                        Options = new OutboxOptions(),
-                        Status = (OutboxStatus)reader.GetInt32(3),
-                        RetryCount = reader.GetInt32(4),
-                        CreatedAt = reader.GetFieldValue<DateTimeOffset>(5),
-                        ProcessedAt = reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6),
-                        NextRetryAt = reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
-                        LastError = reader.IsDBNull(8) ? null : reader.GetString(8)
-                    });
+                    (poisonRows ??= []).Add((id, poisonError ?? $"Unable to deserialize outbox message type: {messageType}"));
+                    continue;
                 }
+
+                messageIds.Add(id);
+                entries.Add(new OutboxEntry
+                {
+                    Id = id,
+                    Message = message,
+                    Options = new OutboxOptions(),
+                    Status = (OutboxStatus)reader.GetInt32(3),
+                    RetryCount = reader.GetInt32(4),
+                    CreatedAt = reader.GetFieldValue<DateTimeOffset>(5),
+                    ProcessedAt = reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6),
+                    NextRetryAt = reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
+                    LastError = reader.IsDBNull(8) ? null : reader.GetString(8)
+                });
+            }
+        }
+
+        if (poisonRows is not null)
+        {
+            var failSql = $"""
+                UPDATE {_tableName}
+                SET Status = @FailedStatus, LastError = @Error
+                WHERE Id = @Id AND Status = @PendingStatus
+                """;
+            foreach (var (poisonId, poisonError) in poisonRows)
+            {
+                using var failCommand = new SqlCommand(failSql, connection, transaction);
+                failCommand.CommandTimeout = _options.CommandTimeout;
+                failCommand.Parameters.Add("@FailedStatus", SqlDbType.Int).Value = (int)OutboxStatus.Failed;
+                failCommand.Parameters.Add("@PendingStatus", SqlDbType.Int).Value = (int)OutboxStatus.Pending;
+                failCommand.Parameters.Add("@Error", SqlDbType.NVarChar, -1).Value = poisonError;
+                failCommand.Parameters.Add("@Id", SqlDbType.NVarChar, 100).Value = poisonId;
+                await failCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
         }
 

@@ -70,7 +70,17 @@ public class PostgreSqlStorageOptions
     public static void ValidateSqlIdentifier(string? identifier, string paramName)
     {
         if (identifier is null || identifier.Length == 0)
-            return;
+        {
+            throw new ArgumentException("SQL identifier cannot be null, empty, or whitespace.", paramName);
+        }
+
+        var first = identifier[0];
+        if (!char.IsLetter(first) && first != '_')
+        {
+            throw new ArgumentException(
+                $"Invalid SQL identifier '{identifier}'. Identifiers must start with a letter or underscore.",
+                paramName);
+        }
 
         // PostgreSQL identifiers must contain only letters, digits, and underscores
         foreach (var c in identifier)

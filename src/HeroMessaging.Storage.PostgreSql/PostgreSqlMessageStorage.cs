@@ -294,6 +294,8 @@ public class PostgreSqlMessageStorage : IMessageStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -329,6 +331,8 @@ public class PostgreSqlMessageStorage : IMessageStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -354,6 +358,8 @@ public class PostgreSqlMessageStorage : IMessageStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -383,6 +389,8 @@ public class PostgreSqlMessageStorage : IMessageStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -461,6 +469,8 @@ public class PostgreSqlMessageStorage : IMessageStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -497,6 +507,8 @@ public class PostgreSqlMessageStorage : IMessageStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -552,6 +564,8 @@ public class PostgreSqlMessageStorage : IMessageStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -574,6 +588,8 @@ public class PostgreSqlMessageStorage : IMessageStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>

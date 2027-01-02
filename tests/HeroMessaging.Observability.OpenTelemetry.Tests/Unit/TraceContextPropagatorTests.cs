@@ -332,24 +332,32 @@ public class TraceContextPropagatorTests
             body: new byte[] { 1, 2, 3 })
             .WithHeader(TraceContextPropagator.TraceParentHeaderName, "00-00000000000000000000000000000000-0000000000000000-01");
 
+        var uppercaseFlagsEnvelope = new TransportEnvelope(
+            messageType: "TestMessage",
+            body: new byte[] { 1, 2, 3 })
+            .WithHeader(TraceContextPropagator.TraceParentHeaderName, $"00-{traceId}-{spanId}-0A");
+
         for (var i = 0; i < 100; i++)
         {
             _ = TraceContextPropagator.Extract(validEnvelope);
             _ = TraceContextPropagator.Extract(invalidFormatEnvelope);
             _ = TraceContextPropagator.Extract(invalidHexEnvelope);
             _ = TraceContextPropagator.Extract(allZeroEnvelope);
+            _ = TraceContextPropagator.Extract(uppercaseFlagsEnvelope);
         }
 
-        // Invalid / malformed / all-zero headers must short-circuit with zero allocations and no exceptions
+        // Invalid / malformed / all-zero / uppercase-flags headers must short-circuit with zero allocations and no exceptions
         var invalidBefore = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < 1000; i++)
         {
             _ = TraceContextPropagator.Extract(invalidFormatEnvelope);
             _ = TraceContextPropagator.Extract(invalidHexEnvelope);
             _ = TraceContextPropagator.Extract(allZeroEnvelope);
+            _ = TraceContextPropagator.Extract(uppercaseFlagsEnvelope);
         }
         var invalidAllocated = GC.GetAllocatedBytesForCurrentThread() - invalidBefore;
         Assert.Equal(0, invalidAllocated);
+        Assert.Equal(default, TraceContextPropagator.Extract(uppercaseFlagsEnvelope));
 
         // Valid traceparent: BCL ActivityTraceId/ActivitySpanId.CreateFromString allocates ~144 B/iter (88 B + 56 B)
         ActivityContext last = default;

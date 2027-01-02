@@ -188,8 +188,8 @@ public static class TraceContextPropagator
 
     private static bool TryParseHexByte(char high, char low, out byte value)
     {
-        var hi = ParseHexNibble(high);
-        var lo = ParseHexNibble(low);
+        var hi = ParseLowerHexNibble(high);
+        var lo = ParseLowerHexNibble(low);
         if (hi < 0 || lo < 0)
         {
             value = 0;
@@ -200,11 +200,10 @@ public static class TraceContextPropagator
         return true;
     }
 
-    private static int ParseHexNibble(char c)
+    private static int ParseLowerHexNibble(char c)
     {
         if ((uint)(c - '0') <= 9) return c - '0';
         if ((uint)(c - 'a') <= 5) return c - 'a' + 10;
-        if ((uint)(c - 'A') <= 5) return c - 'A' + 10;
         return -1;
     }
 }

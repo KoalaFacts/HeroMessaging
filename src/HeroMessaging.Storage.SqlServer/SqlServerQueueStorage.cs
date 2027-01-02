@@ -1,4 +1,7 @@
 using System.Data;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Text.Json;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Messages;
@@ -22,12 +25,16 @@ public class SqlServerQueueStorage : IQueueStorage
     private readonly TimeProvider _timeProvider;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly IJsonSerializer _jsonSerializer;
+    private readonly IMessageTypeResolver _typeResolver;
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private bool _initialized;
     /// <summary>
     /// Initializes a new instance of the <see cref="SqlServerQueueStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     public SqlServerQueueStorage(SqlServerStorageOptions options, TimeProvider timeProvider, IJsonSerializer jsonSerializer)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -35,6 +42,7 @@ public class SqlServerQueueStorage : IQueueStorage
         _tableName = _options.GetFullTableName(_options.QueueTableName);
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = options.MessageTypeResolver ?? DefaultMessageTypeResolver.Instance;
 
         _jsonOptions = new JsonSerializerOptions
         {
@@ -46,13 +54,22 @@ public class SqlServerQueueStorage : IQueueStorage
     /// Initializes a new instance of the <see cref="SqlServerQueueStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver for NativeAOT.")]
+#endif
     public SqlServerQueueStorage(SqlConnection connection, SqlTransaction? transaction, TimeProvider timeProvider, IJsonSerializer jsonSerializer)
+        : this(connection, transaction, timeProvider, jsonSerializer, DefaultMessageTypeResolver.Instance)
+    {
+    }
+
+    internal SqlServerQueueStorage(SqlConnection connection, SqlTransaction? transaction, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver typeResolver)
     {
         _sharedConnection = connection ?? throw new ArgumentNullException(nameof(connection));
         _sharedTransaction = transaction;
         _connectionString = connection.ConnectionString;
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
 
         // Use default options when using shared connection
         _options = new SqlServerStorageOptions { ConnectionString = connection.ConnectionString };
@@ -107,17 +124,24 @@ public class SqlServerQueueStorage : IQueueStorage
         using var connection = new SqlConnection(_connectionString);
         await connection.OpenAsync();
 
-        // Create schema if it doesn't exist
+        // Create schema if it doesn't exist (safe under concurrent initialization)
         if (!string.IsNullOrEmpty(_options.Schema) && _options.Schema != "dbo")
         {
             var createSchemaSql = $"""
-                IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = '{_options.Schema}')
-                BEGIN
-                    EXEC('CREATE SCHEMA [{_options.Schema}]')
-                END
+                BEGIN TRY
+                    IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = @SchemaName)
+                    BEGIN
+                        EXEC('CREATE SCHEMA [{_options.Schema}]')
+                    END
+                END TRY
+                BEGIN CATCH
+                    IF NOT EXISTS (SELECT * FROM sys.schemas WHERE name = @SchemaName)
+                        THROW;
+                END CATCH
                 """;
 
             using var schemaCommand = new SqlCommand(createSchemaSql, connection);
+            schemaCommand.Parameters.AddWithValue("@SchemaName", _options.Schema);
             await schemaCommand.ExecuteNonQueryAsync();
         }
 
@@ -171,11 +195,12 @@ public class SqlServerQueueStorage : IQueueStorage
                 VALUES (@Id, @QueueName, @MessageType, @Payload, @Priority, @EnqueuedAt, @VisibleAt, @DelayMinutes)
                 """;
 
+            var messageType = message.GetType();
             using var command = new SqlCommand(sql, connection, transaction);
             command.Parameters.Add("@Id", SqlDbType.NVarChar, 100).Value = entryId;
             command.Parameters.Add("@QueueName", SqlDbType.NVarChar, 200).Value = queueName;
-            command.Parameters.Add("@MessageType", SqlDbType.NVarChar, 500).Value = message.GetType().FullName ?? "Unknown";
-            command.Parameters.Add("@Payload", SqlDbType.NVarChar, -1).Value = _jsonSerializer.SerializeToString(message, _jsonOptions);
+            command.Parameters.Add("@MessageType", SqlDbType.NVarChar, 500).Value = messageType.AssemblyQualifiedName ?? messageType.FullName ?? "Unknown";
+            command.Parameters.Add("@Payload", SqlDbType.NVarChar, -1).Value = _jsonSerializer.SerializeToString(message, messageType, _jsonOptions);
             command.Parameters.Add("@Priority", SqlDbType.Int).Value = options?.Priority ?? 0;
             command.Parameters.Add("@EnqueuedAt", SqlDbType.DateTimeOffset).Value = now;
             command.Parameters.Add("@VisibleAt", SqlDbType.DateTimeOffset).Value = visibleAt;
@@ -195,6 +220,8 @@ public class SqlServerQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -214,6 +241,7 @@ public class SqlServerQueueStorage : IQueueStorage
 
             // Use a transaction to ensure atomic dequeue
             var localTransaction = transaction ?? connection.BeginTransaction(IsolationLevel.ReadCommitted);
+            var committed = false;
 
             try
             {
@@ -264,14 +292,18 @@ public class SqlServerQueueStorage : IQueueStorage
 
                 await updateCommand.ExecuteNonQueryAsync(cancellationToken);
 
-                if (transaction == null) localTransaction.Commit();
+                if (transaction == null)
+                {
+                    localTransaction.Commit();
+                    committed = true;
+                }
 
-                var message = _jsonSerializer.DeserializeFromString<IMessage>(payload, _jsonOptions);
+                var message = DeserializeMessage(messageType, payload);
 
                 return new QueueEntry
                 {
                     Id = entryId,
-                    Message = message!,
+                    Message = message,
                     Options = new EnqueueOptions
                     {
                         Priority = priority,
@@ -284,12 +316,19 @@ public class SqlServerQueueStorage : IQueueStorage
             }
             catch
             {
-                if (transaction == null) localTransaction.Rollback();
+                if (transaction == null && !committed) localTransaction.Rollback();
                 throw;
+            }
+            finally
+            {
+                if (transaction == null)
+                    localTransaction.Dispose();
             }
         }
         finally
         {
+            if (_sharedConnection == null)
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -334,12 +373,21 @@ public class SqlServerQueueStorage : IQueueStorage
                 var dequeueCount = reader.GetInt32(6);
                 var delayMinutes = reader.IsDBNull(7) ? (int?)null : reader.GetInt32(7);
 
-                var message = _jsonSerializer.DeserializeFromString<IMessage>(payload, _jsonOptions);
+                IMessage message;
+                try
+                {
+                    message = DeserializeMessage(messageType, payload);
+                }
+                catch
+                {
+                    // Skip corrupt or unresolvable rows so healthy queued messages can still be peeked.
+                    continue;
+                }
 
                 entries.Add(new QueueEntry
                 {
                     Id = entryId,
-                    Message = message!,
+                    Message = message,
                     Options = new EnqueueOptions
                     {
                         Priority = priority,
@@ -355,6 +403,8 @@ public class SqlServerQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -385,6 +435,8 @@ public class SqlServerQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -435,6 +487,8 @@ public class SqlServerQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -465,6 +519,8 @@ public class SqlServerQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -504,6 +560,8 @@ public class SqlServerQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -538,6 +596,8 @@ public class SqlServerQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -567,6 +627,16 @@ public class SqlServerQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await SqlServerCompat.DisposeAsync(connection).ConfigureAwait(false);
         }
+    }
+
+    private IMessage DeserializeMessage(string messageTypeName, string payload)
+    {
+        var messageType = _typeResolver.Resolve(messageTypeName)
+            ?? throw new InvalidOperationException($"Unable to resolve queue message type: {messageTypeName}");
+        return _jsonSerializer.DeserializeFromString(payload, messageType, _jsonOptions) as IMessage
+            ?? throw new InvalidOperationException($"Unable to deserialize queue message type: {messageTypeName}");
     }
 }

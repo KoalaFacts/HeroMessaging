@@ -1,4 +1,7 @@
 using System.Data;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Text.Json;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Messages;
@@ -22,12 +25,16 @@ public class PostgreSqlQueueStorage : IQueueStorage
     private readonly TimeProvider _timeProvider;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly IJsonSerializer _jsonSerializer;
+    private readonly IMessageTypeResolver _typeResolver;
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private bool _initialized;
     /// <summary>
     /// Initializes a new instance of the <see cref="PostgreSqlQueueStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     public PostgreSqlQueueStorage(PostgreSqlStorageOptions options, TimeProvider timeProvider, IJsonSerializer jsonSerializer)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -35,6 +42,7 @@ public class PostgreSqlQueueStorage : IQueueStorage
         _tableName = _options.GetFullTableName(_options.QueueTableName);
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = options.MessageTypeResolver ?? DefaultMessageTypeResolver.Instance;
 
         _jsonOptions = new JsonSerializerOptions
         {
@@ -46,13 +54,22 @@ public class PostgreSqlQueueStorage : IQueueStorage
     /// Initializes a new instance of the <see cref="PostgreSqlQueueStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver for NativeAOT.")]
+#endif
     public PostgreSqlQueueStorage(NpgsqlConnection connection, NpgsqlTransaction? transaction, TimeProvider timeProvider, IJsonSerializer jsonSerializer)
+        : this(connection, transaction, timeProvider, jsonSerializer, DefaultMessageTypeResolver.Instance)
+    {
+    }
+
+    internal PostgreSqlQueueStorage(NpgsqlConnection connection, NpgsqlTransaction? transaction, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver typeResolver)
     {
         _sharedConnection = connection ?? throw new ArgumentNullException(nameof(connection));
         _sharedTransaction = transaction;
         _connectionString = connection.ConnectionString ?? string.Empty;
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
 
         // Use default options when using shared connection
         _options = new PostgreSqlStorageOptions { ConnectionString = connection.ConnectionString! };
@@ -182,11 +199,12 @@ public class PostgreSqlQueueStorage : IQueueStorage
                 VALUES (@id, @queue_name, @message_type, @payload::jsonb, @priority, @enqueued_at, @visible_at, @delay_minutes)
                 """;
 
+            var messageType = message.GetType();
             using var command = new NpgsqlCommand(sql, connection, transaction);
             command.Parameters.AddWithValue("id", entryId);
             command.Parameters.AddWithValue("queue_name", queueName);
-            command.Parameters.AddWithValue("message_type", message.GetType().FullName ?? "Unknown");
-            command.Parameters.AddWithValue("payload", _jsonSerializer.SerializeToString(message, _jsonOptions));
+            command.Parameters.AddWithValue("message_type", messageType.AssemblyQualifiedName ?? messageType.FullName ?? "Unknown");
+            command.Parameters.AddWithValue("payload", _jsonSerializer.SerializeToString(message, messageType, _jsonOptions));
             command.Parameters.AddWithValue("priority", options?.Priority ?? 0);
             command.Parameters.AddWithValue("enqueued_at", now);
             command.Parameters.AddWithValue("visible_at", visibleAt);
@@ -206,6 +224,8 @@ public class PostgreSqlQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -225,6 +245,7 @@ public class PostgreSqlQueueStorage : IQueueStorage
 
             // Use a transaction to ensure atomic dequeue
             var localTransaction = transaction ?? await PostgreSqlCompat.BeginTransactionAsync(connection, IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+            var committed = false;
 
             try
             {
@@ -277,14 +298,18 @@ public class PostgreSqlQueueStorage : IQueueStorage
 
                 await updateCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
-                if (transaction == null) await localTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                if (transaction == null)
+                {
+                    await localTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    committed = true;
+                }
 
-                var message = _jsonSerializer.DeserializeFromString<IMessage>(payload, _jsonOptions);
+                var message = DeserializeMessage(messageType, payload);
 
                 return new QueueEntry
                 {
                     Id = entryId,
-                    Message = message!,
+                    Message = message,
                     Options = new EnqueueOptions
                     {
                         Priority = priority,
@@ -297,12 +322,19 @@ public class PostgreSqlQueueStorage : IQueueStorage
             }
             catch
             {
-                if (transaction == null) await localTransaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                if (transaction == null && !committed) await localTransaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
                 throw;
+            }
+            finally
+            {
+                if (transaction == null)
+                    await localTransaction.DisposeAsync().ConfigureAwait(false);
             }
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -348,12 +380,21 @@ public class PostgreSqlQueueStorage : IQueueStorage
                 var dequeueCount = reader.GetInt32(6);
                 var delayMinutes = reader.IsDBNull(7) ? (int?)null : reader.GetInt32(7);
 
-                var message = _jsonSerializer.DeserializeFromString<IMessage>(payload, _jsonOptions);
+                IMessage message;
+                try
+                {
+                    message = DeserializeMessage(messageType, payload);
+                }
+                catch
+                {
+                    // Skip corrupt or unresolvable rows so healthy queued messages can still be peeked.
+                    continue;
+                }
 
                 entries.Add(new QueueEntry
                 {
                     Id = entryId,
-                    Message = message!,
+                    Message = message,
                     Options = new EnqueueOptions
                     {
                         Priority = priority,
@@ -369,6 +410,8 @@ public class PostgreSqlQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -399,6 +442,8 @@ public class PostgreSqlQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -449,6 +494,8 @@ public class PostgreSqlQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -479,6 +526,8 @@ public class PostgreSqlQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -518,6 +567,8 @@ public class PostgreSqlQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -552,6 +603,8 @@ public class PostgreSqlQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
     }
     /// <summary>
@@ -581,6 +634,16 @@ public class PostgreSqlQueueStorage : IQueueStorage
         }
         finally
         {
+            if (_sharedConnection == null)
+                await connection.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    private IMessage DeserializeMessage(string messageTypeName, string payload)
+    {
+        var messageType = _typeResolver.Resolve(messageTypeName)
+            ?? throw new InvalidOperationException($"Unable to resolve queue message type: {messageTypeName}");
+        return _jsonSerializer.DeserializeFromString(payload, messageType, _jsonOptions) as IMessage
+            ?? throw new InvalidOperationException($"Unable to deserialize queue message type: {messageTypeName}");
     }
 }
