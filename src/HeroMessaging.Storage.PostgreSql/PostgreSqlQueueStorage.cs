@@ -245,6 +245,7 @@ public class PostgreSqlQueueStorage : IQueueStorage
 
             // Use a transaction to ensure atomic dequeue
             var localTransaction = transaction ?? await PostgreSqlCompat.BeginTransactionAsync(connection, IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+            var committed = false;
 
             try
             {
@@ -297,7 +298,11 @@ public class PostgreSqlQueueStorage : IQueueStorage
 
                 await updateCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
-                if (transaction == null) await localTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                if (transaction == null)
+                {
+                    await localTransaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                    committed = true;
+                }
 
                 var message = DeserializeMessage(messageType, payload);
 
@@ -317,7 +322,7 @@ public class PostgreSqlQueueStorage : IQueueStorage
             }
             catch
             {
-                if (transaction == null) await localTransaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                if (transaction == null && !committed) await localTransaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
                 throw;
             }
             finally

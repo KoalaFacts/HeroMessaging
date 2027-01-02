@@ -234,6 +234,7 @@ public class SqlServerQueueStorage : IQueueStorage
 
             // Use a transaction to ensure atomic dequeue
             var localTransaction = transaction ?? connection.BeginTransaction(IsolationLevel.ReadCommitted);
+            var committed = false;
 
             try
             {
@@ -284,7 +285,11 @@ public class SqlServerQueueStorage : IQueueStorage
 
                 await updateCommand.ExecuteNonQueryAsync(cancellationToken);
 
-                if (transaction == null) localTransaction.Commit();
+                if (transaction == null)
+                {
+                    localTransaction.Commit();
+                    committed = true;
+                }
 
                 var message = DeserializeMessage(messageType, payload);
 
@@ -304,7 +309,7 @@ public class SqlServerQueueStorage : IQueueStorage
             }
             catch
             {
-                if (transaction == null) localTransaction.Rollback();
+                if (transaction == null && !committed) localTransaction.Rollback();
                 throw;
             }
             finally

@@ -36,6 +36,9 @@ public sealed class SqlServerQueueStorageTests : IDisposable
         _mockJsonSerializer
             .Setup(x => x.SerializeToString(It.IsAny<IMessage>(), It.IsAny<System.Text.Json.JsonSerializerOptions>()))
             .Returns("{}");
+        _mockJsonSerializer
+            .Setup(x => x.SerializeToString(It.IsAny<object>(), It.IsAny<Type>(), It.IsAny<System.Text.Json.JsonSerializerOptions>()))
+            .Returns("{}");
     }
 
     [Fact]
