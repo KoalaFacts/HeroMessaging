@@ -10,7 +10,12 @@ namespace HeroMessaging.Security.Authorization;
 /// </summary>
 public sealed class PolicyAuthorizationProvider : IAuthorizationProvider
 {
-    private readonly ConcurrentDictionary<string, AuthorizationPolicy> _policies;
+    private static readonly Task<AuthorizationResult> SuccessResultTask = Task.FromResult(AuthorizationResult.Success());
+    private static readonly Task<bool> TrueTask = Task.FromResult(true);
+    private static readonly Task<bool> FalseTask = Task.FromResult(false);
+
+    private readonly ConcurrentDictionary<PolicyKey, AuthorizationPolicy> _typedPolicies = new();
+    private ConcurrentDictionary<string, AuthorizationPolicy>? _customPolicies;
     private readonly bool _requireAuthenticatedUser;
 
     /// <summary>
@@ -20,7 +25,6 @@ public sealed class PolicyAuthorizationProvider : IAuthorizationProvider
     public PolicyAuthorizationProvider(bool requireAuthenticatedUser = true)
     {
         _requireAuthenticatedUser = requireAuthenticatedUser;
-        _policies = new ConcurrentDictionary<string, AuthorizationPolicy>(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -30,7 +34,24 @@ public sealed class PolicyAuthorizationProvider : IAuthorizationProvider
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("Policy name cannot be empty", nameof(name));
-        _policies[name] = policy ?? throw new ArgumentNullException(nameof(policy));
+        if (policy is null)
+            throw new ArgumentNullException(nameof(policy));
+
+        var separatorIndex = name.IndexOf(':');
+        if (separatorIndex >= 0 && name.IndexOf(':', separatorIndex + 1) < 0)
+        {
+            _typedPolicies[new PolicyKey(name[..separatorIndex], name[(separatorIndex + 1)..])] = policy;
+            return;
+        }
+
+        var custom = Volatile.Read(ref _customPolicies);
+        if (custom is null)
+        {
+            var created = new ConcurrentDictionary<string, AuthorizationPolicy>(StringComparer.OrdinalIgnoreCase);
+            custom = Interlocked.CompareExchange(ref _customPolicies, created, null) ?? created;
+        }
+
+        custom[name] = policy;
     }
 
     /// <summary>
@@ -43,7 +64,7 @@ public sealed class PolicyAuthorizationProvider : IAuthorizationProvider
             .RequireAuthenticatedUser()
             .RequireRole(roles);
 
-        _policies[policyName] = policy;
+        _typedPolicies[new PolicyKey(messageType, operation)] = policy;
     }
 
     /// <summary>
@@ -56,7 +77,7 @@ public sealed class PolicyAuthorizationProvider : IAuthorizationProvider
             .RequireAuthenticatedUser()
             .RequireClaim(claimType, allowedValues);
 
-        _policies[policyName] = policy;
+        _typedPolicies[new PolicyKey(messageType, operation)] = policy;
     }
 
     /// <summary>
@@ -68,7 +89,7 @@ public sealed class PolicyAuthorizationProvider : IAuthorizationProvider
         var policy = new AuthorizationPolicy(policyName)
             .AllowAnonymous();
 
-        _policies[policyName] = policy;
+        _typedPolicies[new PolicyKey(messageType, operation)] = policy;
     }
     /// <summary>
     /// Executes authorize async.
@@ -86,18 +107,33 @@ public sealed class PolicyAuthorizationProvider : IAuthorizationProvider
         if (string.IsNullOrWhiteSpace(operation))
             throw new ArgumentException("Operation cannot be empty", nameof(operation));
 
-        // Check for specific policy
-        var policyName = GetPolicyName(messageType, operation);
-        if (_policies.TryGetValue(policyName, out var policy))
+        // Check for specific policy without allocating a concatenated key string.
+        if (_typedPolicies.TryGetValue(new PolicyKey(messageType, operation), out var policy))
         {
-            return Task.FromResult(policy.Evaluate(principal));
+            var result = policy.Evaluate(principal);
+            return result.Succeeded ? SuccessResultTask : Task.FromResult(result);
         }
 
-        // Check for wildcard message type policy
-        var wildcardPolicyName = GetPolicyName("*", operation);
-        if (_policies.TryGetValue(wildcardPolicyName, out var wildcardPolicy))
+        // Check for wildcard message type policy.
+        if (_typedPolicies.TryGetValue(new PolicyKey("*", operation), out var wildcardPolicy))
         {
-            return Task.FromResult(wildcardPolicy.Evaluate(principal));
+            var result = wildcardPolicy.Evaluate(principal);
+            return result.Succeeded ? SuccessResultTask : Task.FromResult(result);
+        }
+
+        if (_customPolicies is { } custom)
+        {
+            if (custom.TryGetValue(GetPolicyName(messageType, operation), out var customPolicy))
+            {
+                var result = customPolicy.Evaluate(principal);
+                return result.Succeeded ? SuccessResultTask : Task.FromResult(result);
+            }
+
+            if (custom.TryGetValue(GetPolicyName("*", operation), out var customWildcardPolicy))
+            {
+                var result = customWildcardPolicy.Evaluate(principal);
+                return result.Succeeded ? SuccessResultTask : Task.FromResult(result);
+            }
         }
 
         // Default behavior: require authenticated user if configured
@@ -111,7 +147,7 @@ public sealed class PolicyAuthorizationProvider : IAuthorizationProvider
             }
         }
 
-        return Task.FromResult(AuthorizationResult.Success());
+        return SuccessResultTask;
     }
     /// <summary>
     /// Executes has permission async.
@@ -126,19 +162,49 @@ public sealed class PolicyAuthorizationProvider : IAuthorizationProvider
             throw new ArgumentException("Permission cannot be empty", nameof(permission));
 
         if (principal is null)
-            return Task.FromResult(false);
+            return FalseTask;
 
-        // Check for permission claim
-        var hasPermission = principal.HasClaim(c =>
-            c.Type == "permission" &&
-            c.Value.Equals(permission, StringComparison.OrdinalIgnoreCase));
+        foreach (var claim in principal.Claims)
+        {
+            if (claim.Type == "permission"
+                && claim.Value.Equals(permission, StringComparison.OrdinalIgnoreCase))
+            {
+                return TrueTask;
+            }
+        }
 
-        return Task.FromResult(hasPermission);
+        return FalseTask;
     }
 
     private static string GetPolicyName(string messageType, string operation)
     {
         return $"{messageType}:{operation}";
+    }
+
+    private readonly struct PolicyKey(string messageType, string operation) : IEquatable<PolicyKey>
+    {
+        private readonly string _messageType = messageType;
+        private readonly string _operation = operation;
+
+        public bool Equals(PolicyKey other)
+            => StringComparer.OrdinalIgnoreCase.Equals(_messageType, other._messageType)
+               && StringComparer.OrdinalIgnoreCase.Equals(_operation, other._operation);
+
+        public override bool Equals(object? obj) => obj is PolicyKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            var h1 = StringComparer.OrdinalIgnoreCase.GetHashCode(_messageType);
+            var h2 = StringComparer.OrdinalIgnoreCase.GetHashCode(_operation);
+#if NETSTANDARD2_0
+            unchecked
+            {
+                return (h1 * 397) ^ h2;
+            }
+#else
+            return HashCode.Combine(h1, h2);
+#endif
+        }
     }
 }
 
@@ -286,7 +352,16 @@ public sealed class AuthorizationPolicy
         // Check authentication requirement (any identity being authenticated is sufficient)
         if (_requireAuthentication)
         {
-            var isAnyAuthenticated = principal.Identities.Any(i => i.IsAuthenticated);
+            var isAnyAuthenticated = false;
+            foreach (var identity in principal.Identities)
+            {
+                if (identity.IsAuthenticated)
+                {
+                    isAnyAuthenticated = true;
+                    break;
+                }
+            }
+
             if (!isAnyAuthenticated)
             {
                 return AuthorizationResult.Failure(
@@ -295,14 +370,19 @@ public sealed class AuthorizationPolicy
             }
         }
 
-        // Check role requirements (case-insensitive)
+        // Check role requirements (case-insensitive via _requiredRoles comparer, O(claims), zero alloc)
         if (_requiredRoles.Count > 0)
         {
-            var userRoles = principal.Claims
-                .Where(c => c.Type == ClaimTypes.Role)
-                .Select(c => c.Value);
-            var hasRequiredRole = _requiredRoles.Any(required =>
-                userRoles.Any(userRole => string.Equals(userRole, required, StringComparison.OrdinalIgnoreCase)));
+            var hasRequiredRole = false;
+            foreach (var claim in principal.Claims)
+            {
+                if (claim.Type == ClaimTypes.Role && _requiredRoles.Contains(claim.Value))
+                {
+                    hasRequiredRole = true;
+                    break;
+                }
+            }
+
             if (!hasRequiredRole)
             {
                 return AuthorizationResult.InsufficientPermissions(
@@ -319,7 +399,17 @@ public sealed class AuthorizationPolicy
             if (allowedValues.Count == 0)
             {
                 // Just require the claim exists
-                if (!principal.HasClaim(c => c.Type == claimType))
+                var hasClaim = false;
+                foreach (var claim in principal.Claims)
+                {
+                    if (claim.Type == claimType)
+                    {
+                        hasClaim = true;
+                        break;
+                    }
+                }
+
+                if (!hasClaim)
                 {
                     return AuthorizationResult.InsufficientPermissions($"Required claim: {claimType}");
                 }
@@ -327,9 +417,15 @@ public sealed class AuthorizationPolicy
             else
             {
                 // Require specific claim values
-                var hasValidClaim = principal.Claims.Any(c =>
-                    c.Type == claimType &&
-                    allowedValues.Contains(c.Value));
+                var hasValidClaim = false;
+                foreach (var claim in principal.Claims)
+                {
+                    if (claim.Type == claimType && allowedValues.Contains(claim.Value))
+                    {
+                        hasValidClaim = true;
+                        break;
+                    }
+                }
 
                 if (!hasValidClaim)
                 {

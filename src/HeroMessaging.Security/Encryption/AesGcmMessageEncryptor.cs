@@ -240,6 +240,15 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
 
     public bool TryEncrypt(ReadOnlySpan<byte> plaintext, Span<byte> ciphertext, Span<byte> iv, Span<byte> tag, SecurityContext context, out int bytesWritten)
     {
+        if (Volatile.Read(ref _disposed) != 0
+            || ciphertext.Length < plaintext.Length
+            || iv.Length < NonceSize
+            || tag.Length < TagSize)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
         try
         {
             bytesWritten = Encrypt(plaintext, ciphertext, iv, tag, context);
@@ -296,6 +305,15 @@ public sealed class AesGcmMessageEncryptor : IMessageEncryptor, IDisposable
 
     public bool TryDecrypt(ReadOnlySpan<byte> ciphertext, ReadOnlySpan<byte> iv, ReadOnlySpan<byte> tag, Span<byte> plaintext, SecurityContext context, out int bytesWritten)
     {
+        if (Volatile.Read(ref _disposed) != 0
+            || plaintext.Length < ciphertext.Length
+            || iv.Length < NonceSize
+            || tag.Length < TagSize)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
         try
         {
             bytesWritten = Decrypt(ciphertext, iv, tag, plaintext, context);

@@ -11,6 +11,8 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
 {
     private const int KeySize = 32; // 256 bits recommended for HMAC-SHA256
     private const int HashSize = 32; // SHA256 produces 32 bytes
+    private static readonly Task<bool> TrueTask = Task.FromResult(true);
+    private static readonly Task<bool> FalseTask = Task.FromResult(false);
     private readonly byte[] _key;
     private readonly string? _keyId;
     private readonly TimeProvider _timeProvider;
@@ -113,20 +115,20 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
             throw new SignatureVerificationException($"Unsupported algorithm: {signature.Algorithm}. Expected: {Algorithm}");
 
         if (signature.SignatureBytes == null || signature.SignatureBytes.Length != HashSize)
-            return Task.FromResult(false);
+            return FalseTask;
 
         try
         {
             Span<byte> expectedSignature = stackalloc byte[HashSize];
             if (!CryptoCompat.TryComputeHmacSha256(_key, data, expectedSignature, out _))
             {
-                return Task.FromResult(false);
+                return FalseTask;
             }
 
             // Use constant-time comparison to prevent timing attacks
             var isValid = CryptoCompat.FixedTimeEquals(expectedSignature, signature.SignatureBytes);
 
-            return Task.FromResult(isValid);
+            return isValid ? TrueTask : FalseTask;
         }
         catch (CryptographicException ex)
         {
@@ -162,12 +164,17 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
 
     public bool TrySign(ReadOnlySpan<byte> data, Span<byte> signature, SecurityContext context, out int bytesWritten)
     {
+        if (_disposed || signature.Length < HashSize)
+        {
+            bytesWritten = 0;
+            return false;
+        }
+
         try
         {
-            bytesWritten = Sign(data, signature, context);
-            return true;
+            return CryptoCompat.TryComputeHmacSha256(_key, data, signature, out bytesWritten);
         }
-        catch
+        catch (CryptographicException)
         {
             bytesWritten = 0;
             return false;

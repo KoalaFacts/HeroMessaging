@@ -5,6 +5,7 @@ using Xunit;
 
 namespace HeroMessaging.Observability.OpenTelemetry.Tests;
 
+[Collection("OpenTelemetry instrumentation")]
 public class TraceContextPropagatorTests
 {
     [Fact]
@@ -302,5 +303,89 @@ public class TraceContextPropagatorTests
         // Assert
         Assert.False(result);
         Assert.Equal(default, context);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public void Extract_TraceParent_AvoidsSplitAndAllocatesMinimalBytes()
+    {
+        var traceId = ActivityTraceId.CreateRandom();
+        var spanId = ActivitySpanId.CreateRandom();
+        var traceParent = $"00-{traceId}-{spanId}-01";
+        var validEnvelope = new TransportEnvelope(
+            messageType: "TestMessage",
+            body: new byte[] { 1, 2, 3 })
+            .WithHeader(TraceContextPropagator.TraceParentHeaderName, traceParent);
+
+        var invalidFormatEnvelope = new TransportEnvelope(
+            messageType: "TestMessage",
+            body: new byte[] { 1, 2, 3 })
+            .WithHeader(TraceContextPropagator.TraceParentHeaderName, "invalid-trace-parent");
+
+        var invalidHexEnvelope = new TransportEnvelope(
+            messageType: "TestMessage",
+            body: new byte[] { 1, 2, 3 })
+            .WithHeader(TraceContextPropagator.TraceParentHeaderName, "00-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-zzzzzzzzzzzzzzzz-01");
+
+        var allZeroEnvelope = new TransportEnvelope(
+            messageType: "TestMessage",
+            body: new byte[] { 1, 2, 3 })
+            .WithHeader(TraceContextPropagator.TraceParentHeaderName, "00-00000000000000000000000000000000-0000000000000000-01");
+
+        for (var i = 0; i < 100; i++)
+        {
+            _ = TraceContextPropagator.Extract(validEnvelope);
+            _ = TraceContextPropagator.Extract(invalidFormatEnvelope);
+            _ = TraceContextPropagator.Extract(invalidHexEnvelope);
+            _ = TraceContextPropagator.Extract(allZeroEnvelope);
+        }
+
+        // Invalid / malformed / all-zero headers must short-circuit with zero allocations and no exceptions
+        var invalidBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++)
+        {
+            _ = TraceContextPropagator.Extract(invalidFormatEnvelope);
+            _ = TraceContextPropagator.Extract(invalidHexEnvelope);
+            _ = TraceContextPropagator.Extract(allZeroEnvelope);
+        }
+        var invalidAllocated = GC.GetAllocatedBytesForCurrentThread() - invalidBefore;
+        Assert.Equal(0, invalidAllocated);
+
+        // Valid traceparent: BCL ActivityTraceId/ActivitySpanId.CreateFromString allocates ~144 B/iter (88 B + 56 B)
+        ActivityContext last = default;
+        var validBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++)
+        {
+            last = TraceContextPropagator.Extract(validEnvelope);
+        }
+        var validAllocated = GC.GetAllocatedBytesForCurrentThread() - validBefore;
+
+        Assert.True(validAllocated / 1000.0 <= 160.0, $"Expected <= 160 B/iter, got {validAllocated / 1000.0:F2} B/iter");
+        Assert.Equal(traceId, last.TraceId);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public void RecordMetrics_AllocateZeroBytes()
+    {
+        for (var i = 0; i < 100; i++)
+        {
+            HeroMessagingInstrumentation.RecordProcessingDuration("TestMessage", 1.2);
+            HeroMessagingInstrumentation.RecordMessageSent("TestMessage", "orders", 64);
+            TransportInstrumentation.RecordTransportOperation("inmemory", "send", "success");
+            TransportInstrumentation.RecordTransportSendDuration("inmemory", "orders", "TestMessage", 1.2);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++)
+        {
+            HeroMessagingInstrumentation.RecordProcessingDuration("TestMessage", 1.2);
+            HeroMessagingInstrumentation.RecordMessageSent("TestMessage", "orders", 64);
+            TransportInstrumentation.RecordTransportOperation("inmemory", "send", "success");
+            TransportInstrumentation.RecordTransportSendDuration("inmemory", "orders", "TestMessage", 1.2);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
     }
 }

@@ -45,7 +45,10 @@ public class OpenTelemetryDecorator(IMessageProcessor inner, TimeProvider timePr
                 RecordException(activity, messageType, startTime, ex);
             }
 
-            Activity.Current = previousActivity;
+            if (activity is not null)
+            {
+                Activity.Current = previousActivity;
+            }
             throw;
         }
 
@@ -57,12 +60,18 @@ public class OpenTelemetryDecorator(IMessageProcessor inner, TimeProvider timePr
                 RecordOutcome(activity, messageType, startTime, result);
             }
 
-            Activity.Current = previousActivity;
+            if (activity is not null)
+            {
+                Activity.Current = previousActivity;
+            }
             return new ValueTask<ProcessingResult>(result);
         }
 
         var continuation = CompleteAsync(pending, activity, messageType, startTime);
-        Activity.Current = previousActivity;
+        if (activity is not null)
+        {
+            Activity.Current = previousActivity;
+        }
         return continuation;
     }
 
