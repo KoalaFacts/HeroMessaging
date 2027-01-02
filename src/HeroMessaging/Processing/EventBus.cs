@@ -1626,7 +1626,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                 .Add("EventType", eventTypeName)
                 .Add("HandlerType", handlerTypeName);
 
-        public sealed class HandlerDispatchCache
+        internal sealed class HandlerDispatchCache
         {
             public HandlerDispatchCache(Type handlerType, ImmutableDictionary<string, object> metadata)
             {
