@@ -5,6 +5,7 @@ using Xunit;
 
 namespace HeroMessaging.Observability.OpenTelemetry.Tests;
 
+[Collection("OpenTelemetry instrumentation")]
 public class TraceContextPropagatorTests
 {
     [Fact]
