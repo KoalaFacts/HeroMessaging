@@ -55,12 +55,37 @@ internal class InMemoryTopic
         return Task.WhenAll(tasks);
     }
 
-    private async Task DeliverToSubscriberAsync(InMemoryConsumer subscription, TransportEnvelope envelope, CancellationToken cancellationToken)
+    private Task DeliverToSubscriberAsync(InMemoryConsumer subscription, TransportEnvelope envelope, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _pendingMessages);
+        Task delivery;
+        try
+        {
+            delivery = subscription.DeliverMessageAsync(envelope, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            // Log error but don't fail publishing
+            // Individual consumer failures shouldn't affect other consumers
+            _logger?.LogWarning(ex, "Failed to deliver message to consumer {ConsumerId} on topic {TopicName}", subscription.ConsumerId, _topicName);
+            Interlocked.Decrement(ref _pendingMessages);
+            return Task.CompletedTask;
+        }
+
+        if (delivery.Status == TaskStatus.RanToCompletion)
+        {
+            Interlocked.Decrement(ref _pendingMessages);
+            return Task.CompletedTask;
+        }
+
+        return CompleteDeliveryToSubscriberAsync(subscription, delivery);
+    }
+
+    private async Task CompleteDeliveryToSubscriberAsync(InMemoryConsumer subscription, Task delivery)
     {
         try
         {
-            Interlocked.Increment(ref _pendingMessages);
-            await subscription.DeliverMessageAsync(envelope, cancellationToken).ConfigureAwait(false);
+            await delivery.ConfigureAwait(false);
         }
         catch (Exception ex)
         {

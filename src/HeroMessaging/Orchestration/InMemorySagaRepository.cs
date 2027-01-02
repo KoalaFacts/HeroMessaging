@@ -12,6 +12,8 @@ namespace HeroMessaging.Orchestration;
 public class InMemorySagaRepository<TSaga> : ISagaRepository<TSaga>
     where TSaga : class, ISaga
 {
+    private static readonly Task<IEnumerable<TSaga>> EmptySagasTask =
+        Task.FromResult<IEnumerable<TSaga>>(Array.Empty<TSaga>());
     private readonly ConcurrentDictionary<Guid, TSaga> _sagas = new();
     private readonly ConcurrentDictionary<Guid, int> _versions = new();
     private readonly TimeProvider _timeProvider;
@@ -48,11 +50,19 @@ public class InMemorySagaRepository<TSaga> : ISagaRepository<TSaga>
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var sagas = _sagas.Values
-            .Where(s => s.CurrentState == state)
-            .ToList();
+        if (_sagas.IsEmpty)
+            return EmptySagasTask;
 
-        return Task.FromResult<IEnumerable<TSaga>>(sagas);
+        List<TSaga>? sagas = null;
+        foreach (var kvp in _sagas)
+        {
+            if (kvp.Value.CurrentState == state)
+            {
+                (sagas ??= []).Add(kvp.Value);
+            }
+        }
+
+        return sagas is null ? EmptySagasTask : Task.FromResult<IEnumerable<TSaga>>(sagas);
     }
 
     /// <summary>
@@ -154,12 +164,21 @@ public class InMemorySagaRepository<TSaga> : ISagaRepository<TSaga>
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var cutoffTime = _timeProvider.GetUtcNow() - olderThan;
-        var staleSagas = _sagas.Values
-            .Where(s => !s.IsCompleted && s.UpdatedAt < cutoffTime)
-            .ToList();
+        if (_sagas.IsEmpty)
+            return EmptySagasTask;
 
-        return Task.FromResult<IEnumerable<TSaga>>(staleSagas);
+        var cutoffTime = _timeProvider.GetUtcNow() - olderThan;
+        List<TSaga>? staleSagas = null;
+        foreach (var kvp in _sagas)
+        {
+            var saga = kvp.Value;
+            if (!saga.IsCompleted && saga.UpdatedAt < cutoffTime)
+            {
+                (staleSagas ??= []).Add(saga);
+            }
+        }
+
+        return staleSagas is null ? EmptySagasTask : Task.FromResult<IEnumerable<TSaga>>(staleSagas);
     }
 
     /// <summary>

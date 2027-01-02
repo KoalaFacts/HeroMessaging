@@ -66,6 +66,10 @@ try {
     Assert-Equal 40000000 (Get-InProcessCalibrationCount 40000000 12.5 10 40000000)
     Assert-Throws { Get-InProcessCalibrationCount 40000000 9 10 40000000 }
     Assert-Throws { Get-InProcessCalibrationCount 40000001 9 10 40000000 }
+    Assert-Equal 80000000 (Get-InProcessCalibrationCount 40000000 7.5 10 80000000)
+    Assert-Equal 80000000 (Get-InProcessCalibrationCount 80000000 12.5 10 80000000)
+    Assert-Throws { Get-InProcessCalibrationCount 80000000 9 10 80000000 }
+    Assert-Throws { Get-InProcessCalibrationCount 80000001 9 10 80000000 }
     # Regression: proportional scaling to exactly 15s can asymptotically
     # approach that acceptance boundary from below when each batch has fixed
     # overhead. Four pilots must reach genuine >=15s headroom without easing

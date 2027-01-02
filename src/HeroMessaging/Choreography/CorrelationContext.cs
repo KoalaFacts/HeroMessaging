@@ -98,7 +98,6 @@ public static class CorrelationContext
         private CorrelationState? _state;
         private readonly Guid _messageId;
         private readonly string? _rawCorrelationId;
-        private string? _messageIdString;
 
         internal CorrelationEntry(CorrelationState state)
         {
@@ -111,23 +110,7 @@ public static class CorrelationContext
             _rawCorrelationId = rawCorrelationId;
         }
 
-        internal string GetMessageIdString()
-        {
-            var state = Volatile.Read(ref _state);
-            if (state is not null)
-            {
-                return state.MessageId;
-            }
-
-            var cached = Volatile.Read(ref _messageIdString);
-            if (cached is not null)
-            {
-                return cached;
-            }
-
-            var created = _messageId.ToString();
-            return Interlocked.CompareExchange(ref _messageIdString, created, null) ?? created;
-        }
+        internal string GetMessageIdString() => GetState().MessageId;
 
         internal string? GetCorrelationId()
         {
@@ -137,7 +120,7 @@ public static class CorrelationContext
                 return state.CorrelationId;
             }
 
-            return string.IsNullOrEmpty(_rawCorrelationId) ? GetMessageIdString() : _rawCorrelationId;
+            return string.IsNullOrEmpty(_rawCorrelationId) ? GetState().MessageId : _rawCorrelationId;
         }
 
         internal CorrelationState GetState()
@@ -148,7 +131,7 @@ public static class CorrelationContext
                 return state;
             }
 
-            var messageId = GetMessageIdString();
+            var messageId = _messageId.ToString();
             var correlationId = string.IsNullOrEmpty(_rawCorrelationId) ? messageId : _rawCorrelationId;
             var created = new CorrelationState(correlationId, messageId);
             return Interlocked.CompareExchange(ref _state, created, null) ?? created;

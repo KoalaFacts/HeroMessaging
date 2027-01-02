@@ -158,16 +158,16 @@ public sealed class InMemoryIdempotencyStore : IIdempotencyStore
     /// <inheritdoc />
     public ValueTask<int> CleanupExpiredAsync(CancellationToken cancellationToken = default)
     {
-        var now = _timeProvider.GetUtcNow();
-        var expiredKeys = _cache
-            .Where(kvp => now >= kvp.Value.ExpiresAt)
-            .Select(kvp => kvp.Key)
-            .ToList();
-
-        var removedCount = 0;
-        foreach (var key in expiredKeys)
+        if (_cache.IsEmpty)
         {
-            if (_cache.TryRemove(key, out _))
+            return new ValueTask<int>(0);
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        var removedCount = 0;
+        foreach (var kvp in _cache)
+        {
+            if (now >= kvp.Value.ExpiresAt && _cache.TryRemove(kvp.Key, out _))
             {
                 removedCount++;
             }
