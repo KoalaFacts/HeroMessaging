@@ -85,9 +85,10 @@ public sealed class AotMetadataGeneratorTests
             public sealed partial record OrderCreated : IMessage { }
             """;
 
+        // Include nested-in-open-generic test, zero warnings, keyword namespace sanitization, and runtime idempotent single-disposal check
         var (generated, outputDiagnostics) = RunGenerator(StubContracts, part1, part2);
 
-        Assert.DoesNotContain(outputDiagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.DoesNotContain(outputDiagnostics, d => d.Severity >= DiagnosticSeverity.Warning);
         Assert.NotEmpty(generated);
 
         // Included concrete accessible types
@@ -122,15 +123,110 @@ public sealed class AotMetadataGeneratorTests
             public sealed class PlainType { }
             """);
 
-        Assert.DoesNotContain(outputDiagnostics, d => d.Severity == DiagnosticSeverity.Error);
+        Assert.DoesNotContain(outputDiagnostics, d => d.Severity >= DiagnosticSeverity.Warning);
         Assert.Equal(string.Empty, generated);
     }
 
-    private static (string GeneratedSource, IReadOnlyList<Diagnostic> OutputDiagnostics) RunGenerator(params string[] sources)
+    [Fact]
+    public void ExcludesNestedInOpenGeneric_AndEscapesKeywordNamespaceSegments()
+    {
+        var source = """
+            using HeroMessaging.Abstractions.Messages;
+            public sealed class OuterGeneric<T>
+            {
+                public sealed class NestedInGeneric : IMessage { }
+            }
+            public ref struct RefStructMessage : IMessage
+            {
+                public System.Guid MessageId => System.Guid.Empty;
+                public System.DateTimeOffset Timestamp => System.DateTimeOffset.UnixEpoch;
+                public string? CorrelationId => null;
+                public string? CausationId => null;
+                public System.Collections.Generic.Dictionary<string, object>? Metadata => null;
+            }
+            public sealed class GlobalMessage : IMessage { }
+            """;
+
+        var (generated, outputDiagnostics) = RunGeneratorWithAssemblyName(
+            "namespace.class.0test",
+            StubContracts,
+            source);
+
+        Assert.DoesNotContain(outputDiagnostics, d => d.Severity >= DiagnosticSeverity.Warning);
+        Assert.DoesNotContain("NestedInGeneric", generated);
+        Assert.DoesNotContain("RefStructMessage", generated);
+        Assert.Contains("resolver.Register<global::GlobalMessage>();", generated);
+        Assert.Contains("namespace @namespace.@class._0test", generated);
+    }
+
+    [Fact]
+    public void AddGeneratedPlugins_IsIdempotent_AndDisposesDisposablePluginOnce()
+    {
+        var pluginSource = """
+            using System;
+            using HeroMessaging.Abstractions.Plugins;
+            using Microsoft.Extensions.DependencyInjection;
+            namespace SamplePlugins;
+            public sealed class DisposablePlugin : IMessagingPlugin, IDisposable
+            {
+                public static int DisposeCount;
+                public string Name => "Disposable";
+                public void Configure(IServiceCollection services) { }
+                public void Dispose() => DisposeCount++;
+            }
+            """;
+
+        var ct = TestContext.Current.CancellationToken;
+        var syntaxTrees = new[] { CSharpSyntaxTree.ParseText(StubContracts, cancellationToken: ct), CSharpSyntaxTree.ParseText(pluginSource, cancellationToken: ct) };
+        var compilation = CSharpCompilation.Create(
+            "AotMetadataGeneratorTests.Plugins",
+            syntaxTrees,
+            References,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+        var generator = new AotMetadataGenerator();
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(generator);
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var generatorDiagnostics, ct);
+        Assert.DoesNotContain(generatorDiagnostics, d => d.Severity >= DiagnosticSeverity.Warning);
+
+        using var peStream = new MemoryStream();
+        var emitResult = outputCompilation.Emit(peStream, cancellationToken: ct);
+        Assert.True(emitResult.Success, string.Join(Environment.NewLine, emitResult.Diagnostics));
+
+        var assembly = System.Reflection.Assembly.Load(peStream.ToArray());
+        var extensionsType = assembly.GetType("SamplePlugins.GeneratedAotMetadataExtensions", throwOnError: true)!;
+        var addPlugins = extensionsType.GetMethod("AddGeneratedPlugins", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+        var pluginType = assembly.GetType("SamplePlugins.DisposablePlugin", throwOnError: true)!;
+        var disposeField = pluginType.GetField("DisposeCount", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!;
+        disposeField.SetValue(null, 0);
+
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        addPlugins.Invoke(null, [services]);
+        addPlugins.Invoke(null, [services]);
+        Assert.Single(services);
+
+        var pluginInterface = assembly.GetType("HeroMessaging.Abstractions.Plugins.IMessagingPlugin", throwOnError: true)!;
+        var builderExtensionsType = Type.GetType("Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions, Microsoft.Extensions.DependencyInjection", throwOnError: true)!;
+        var buildMethod = builderExtensionsType.GetMethod("BuildServiceProvider", [typeof(Microsoft.Extensions.DependencyInjection.IServiceCollection)])!;
+        using (var provider = (IDisposable)buildMethod.Invoke(null, [services])!)
+        {
+            var sp = (IServiceProvider)provider;
+            var enumerableType = typeof(IEnumerable<>).MakeGenericType(pluginInterface);
+            var resolved = ((System.Collections.IEnumerable)sp.GetService(enumerableType)!).Cast<object>().ToArray();
+            Assert.Single(resolved);
+        }
+
+        Assert.Equal(1, (int)disposeField.GetValue(null)!);
+    }
+
+    private static (string GeneratedSource, IReadOnlyList<Diagnostic> OutputDiagnostics) RunGenerator(params string[] sources) =>
+        RunGeneratorWithAssemblyName("AotMetadataGeneratorTests.Dynamic", sources);
+
+    private static (string GeneratedSource, IReadOnlyList<Diagnostic> OutputDiagnostics) RunGeneratorWithAssemblyName(string assemblyName, params string[] sources)
     {
         var syntaxTrees = sources.Select(s => CSharpSyntaxTree.ParseText(s)).ToArray();
         var compilation = CSharpCompilation.Create(
-            "AotMetadataGeneratorTests.Dynamic",
+            assemblyName,
             syntaxTrees,
             References,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));

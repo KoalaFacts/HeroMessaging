@@ -455,6 +455,11 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         CancellationToken handlerToken,
         CancellationToken cancellationToken)
     {
+        if (handlers.Length == 1 && handlers[0] is { } singleHandler)
+        {
+            return PublishAndWaitSingleHandler(dispatch, @event, messageId, singleHandler, handlerToken, cancellationToken);
+        }
+
         var nonNullCount = 0;
         for (var i = 0; i < handlers.Length; i++)
         {
@@ -567,6 +572,100 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             : batch.Task;
     }
 
+    private Task<EventPublishReceipt> PublishAndWaitSingleHandler(
+        EventTypeDispatch dispatch,
+        IEvent @event,
+        Guid messageId,
+        object handler,
+        CancellationToken handlerToken,
+        CancellationToken cancellationToken)
+    {
+        var handlerType = handler.GetType();
+        if (TryAcquireInlineSlot())
+        {
+            var previousScope = IdempotencyCommitScope.SuspendAmbient();
+            EventTypeDispatch.HandlerDispatchCache? handlerCache = null;
+            ValueTask<ProcessingResult> processTask;
+            Exception? syncException = null;
+            try
+            {
+                handlerCache = dispatch.GetHandlerCache(handlerType);
+                var pipeline = dispatch.CachedPipeline ?? _pipelineBuilder.Build(dispatch.CoreProcessor);
+                var context = new ProcessingContext
+                {
+                    Component = "EventBus",
+                    Handler = handler,
+                    HandlerType = dispatch.HandlerType,
+                    Metadata = handlerCache.Metadata
+                };
+                processTask = pipeline.ProcessAsync(@event, context, handlerToken);
+            }
+            catch (Exception ex)
+            {
+                syncException = ex;
+                processTask = default;
+            }
+            finally
+            {
+                IdempotencyCommitScope.RestoreAmbient(previousScope);
+            }
+
+            if (syncException is not null)
+            {
+                var receipt = HandleInlineFailure(dispatch, handlerType, syncException);
+                Interlocked.Increment(ref _publishedCount);
+                Interlocked.Exchange(ref _registeredHandlers, 1);
+                return Task.FromResult(new EventPublishReceipt(messageId, [receipt], takeOwnership: true));
+            }
+
+            if (processTask.IsCompletedSuccessfully)
+            {
+                var result = processTask.Result;
+                if (IsDefaultSuccess(result))
+                {
+                    ReleaseInlineSlot();
+                    Interlocked.Increment(ref _publishedCount);
+                    Interlocked.Exchange(ref _registeredHandlers, 1);
+                    return Task.FromResult(new EventPublishReceipt(messageId, handlerCache!.SingleSuccessReceiptList, success: true));
+                }
+
+                var receipt = FinishInlineWithPipeline(dispatch, handlerType, result);
+                Interlocked.Increment(ref _publishedCount);
+                Interlocked.Exchange(ref _registeredHandlers, 1);
+                return Task.FromResult(new EventPublishReceipt(messageId, [receipt], takeOwnership: true));
+            }
+
+            var asyncReceipts = new EventHandlerReceipt[1];
+            var asyncBatch = new BatchReceiptState(messageId, asyncReceipts, initialRemaining: 2);
+            _ = CompleteInlineAsync(asyncBatch, 0, dispatch, handlerType, processTask);
+            Interlocked.Increment(ref _publishedCount);
+            Interlocked.Exchange(ref _registeredHandlers, 1);
+            asyncBatch.MarkAllScheduled();
+            return cancellationToken.CanBeCanceled
+                ? asyncBatch.Task.WaitAsync(cancellationToken)
+                : asyncBatch.Task;
+        }
+
+        var receipts = new EventHandlerReceipt[1];
+        var batch = new BatchReceiptState(messageId, receipts, initialRemaining: 2);
+        var envelope = RentEnvelope();
+        envelope.Initialize(@event, handler, dispatch, handlerToken);
+        envelope.BatchReceipt = batch;
+        envelope.BatchIndex = 0;
+
+        if (!TryAdmitSync(envelope))
+        {
+            _ = AdmitBatchSlotAsync(envelope, batch, 0, handlerType);
+        }
+
+        Interlocked.Increment(ref _publishedCount);
+        Interlocked.Exchange(ref _registeredHandlers, 1);
+        batch.MarkAllScheduled();
+        return cancellationToken.CanBeCanceled
+            ? batch.Task.WaitAsync(cancellationToken)
+            : batch.Task;
+    }
+
     private EventHandlerReceipt FinishInlineWithPipeline(EventTypeDispatch dispatch, Type handlerType, ProcessingResult result)
     {
         try
@@ -582,7 +681,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                     result.Message);
             }
 
-            return CreateReceipt(handlerType, result);
+            return CreateReceipt(dispatch, handlerType, result);
         }
         finally
         {
@@ -607,7 +706,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                 handlerType.Name,
                 exception.Message);
 
-            return CreateReceipt(handlerType, ProcessingResult.Failed(exception));
+            return CreateReceipt(dispatch, handlerType, ProcessingResult.Failed(exception));
         }
         finally
         {
@@ -722,11 +821,16 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         }
     }
 
-    private static EventHandlerReceipt CreateReceipt(Type handlerType, ProcessingResult result)
+    private static bool IsDefaultSuccess(ProcessingResult result) =>
+        result.Success && result.Message is null && result.Exception is null && result.Data is null;
+
+    private static EventHandlerReceipt CreateReceipt(EventTypeDispatch dispatch, Type handlerType, ProcessingResult result)
     {
         if (result.Success)
         {
-            return new EventHandlerReceipt(handlerType, EventHandlerStatus.Succeeded, result);
+            return IsDefaultSuccess(result)
+                ? dispatch.GetHandlerCache(handlerType).DefaultSuccessReceipt
+                : new EventHandlerReceipt(handlerType, EventHandlerStatus.Succeeded, result);
         }
 
         if (ReferenceEquals(result.Data, AbortedSentinel))
@@ -1298,7 +1402,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             }
 
             envelope.Completion?.TrySetResult(result);
-            envelope.BatchReceipt?.CompleteSlot(envelope.BatchIndex, CreateReceipt(envelope.Handler.GetType(), result));
+            envelope.BatchReceipt?.CompleteSlot(envelope.BatchIndex, CreateReceipt(envelope.Dispatch, envelope.Handler.GetType(), result));
         }
         finally
         {
@@ -1318,7 +1422,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
                 Data = AbortedSentinel
             };
             envelope.Completion?.TrySetResult(abortedResult);
-            envelope.BatchReceipt?.CompleteSlot(envelope.BatchIndex, CreateReceipt(envelope.Handler.GetType(), abortedResult));
+            envelope.BatchReceipt?.CompleteSlot(envelope.BatchIndex, CreateReceipt(envelope.Dispatch, envelope.Handler.GetType(), abortedResult));
         }
         finally
         {
@@ -1363,7 +1467,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
             var failedResult = ProcessingResult.Failed(exception);
             envelope.Completion?.TrySetResult(failedResult);
-            envelope.BatchReceipt?.CompleteSlot(envelope.BatchIndex, CreateReceipt(envelope.Handler.GetType(), failedResult));
+            envelope.BatchReceipt?.CompleteSlot(envelope.BatchIndex, CreateReceipt(envelope.Dispatch, envelope.Handler.GetType(), failedResult));
             if (exception is not OperationCanceledException)
             {
                 FaultBus(exception);
@@ -1449,9 +1553,9 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
     private sealed class EventTypeDispatch
     {
-        private SingleHandlerCache? _singleHandlerCache;
-        private ConcurrentDictionary<Type, ImmutableDictionary<string, object>>? _multiHandlerMetadata;
-        private readonly Func<Type, ImmutableDictionary<string, object>> _createMetadata;
+        private HandlerDispatchCache? _singleHandlerCache;
+        private ConcurrentDictionary<Type, HandlerDispatchCache>? _multiHandlerCache;
+        private readonly Func<Type, HandlerDispatchCache> _createHandlerCache;
 
         public EventTypeDispatch(
             Type eventType,
@@ -1465,7 +1569,7 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
             ResolveHandlers = resolveHandlers;
             CoreProcessor = coreProcessor;
             CachedPipeline = cachedPipeline;
-            _createMetadata = CreateMetadata;
+            _createHandlerCache = CreateHandlerCache;
         }
 
         public Type EventType { get; }
@@ -1475,54 +1579,67 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
         public IMessageProcessor? CachedPipeline { get; }
 
         public ImmutableDictionary<string, object> GetMetadata(Type handlerConcreteType)
+            => GetHandlerCache(handlerConcreteType).Metadata;
+
+        public HandlerDispatchCache GetHandlerCache(Type handlerConcreteType)
         {
             var single = Volatile.Read(ref _singleHandlerCache);
             if (single is not null)
             {
                 if (ReferenceEquals(single.HandlerType, handlerConcreteType))
                 {
-                    return single.Metadata;
+                    return single;
                 }
             }
             else
             {
-                var created = new SingleHandlerCache(handlerConcreteType, CreateMetadata(handlerConcreteType));
+                var created = CreateHandlerCache(handlerConcreteType);
                 var existing = Interlocked.CompareExchange(ref _singleHandlerCache, created, null);
                 if (existing is null)
                 {
-                    return created.Metadata;
+                    return created;
                 }
 
                 if (ReferenceEquals(existing.HandlerType, handlerConcreteType))
                 {
-                    return existing.Metadata;
+                    return existing;
                 }
             }
 
-            var map = Volatile.Read(ref _multiHandlerMetadata);
+            var map = Volatile.Read(ref _multiHandlerCache);
             if (map is null)
             {
-                var created = new ConcurrentDictionary<Type, ImmutableDictionary<string, object>>();
-                map = Interlocked.CompareExchange(ref _multiHandlerMetadata, created, null) ?? created;
+                var created = new ConcurrentDictionary<Type, HandlerDispatchCache>();
+                map = Interlocked.CompareExchange(ref _multiHandlerCache, created, null) ?? created;
             }
 
-            return map.TryGetValue(handlerConcreteType, out var existingMetadata)
-                ? existingMetadata
-                : map.GetOrAdd(handlerConcreteType, _createMetadata);
+            return map.TryGetValue(handlerConcreteType, out var existingCache)
+                ? existingCache
+                : map.GetOrAdd(handlerConcreteType, _createHandlerCache);
         }
 
-        private ImmutableDictionary<string, object> CreateMetadata(Type handlerConcreteType)
-            => CreateMetadataCore(EventType.Name, handlerConcreteType.Name);
+        private HandlerDispatchCache CreateHandlerCache(Type handlerConcreteType)
+            => new(handlerConcreteType, CreateMetadataCore(EventType.Name, handlerConcreteType.Name));
 
         private static ImmutableDictionary<string, object> CreateMetadataCore(string eventTypeName, string handlerTypeName)
             => ImmutableDictionary.Create<string, object>()
                 .Add("EventType", eventTypeName)
                 .Add("HandlerType", handlerTypeName);
 
-        private sealed class SingleHandlerCache(Type handlerType, ImmutableDictionary<string, object> metadata)
+        internal sealed class HandlerDispatchCache
         {
-            public Type HandlerType { get; } = handlerType;
-            public ImmutableDictionary<string, object> Metadata { get; } = metadata;
+            public HandlerDispatchCache(Type handlerType, ImmutableDictionary<string, object> metadata)
+            {
+                HandlerType = handlerType;
+                Metadata = metadata;
+                DefaultSuccessReceipt = new EventHandlerReceipt(handlerType, EventHandlerStatus.Succeeded, ProcessingResult.Successful());
+                SingleSuccessReceiptList = Array.AsReadOnly([DefaultSuccessReceipt]);
+            }
+
+            public Type HandlerType { get; }
+            public ImmutableDictionary<string, object> Metadata { get; }
+            public EventHandlerReceipt DefaultSuccessReceipt { get; }
+            public IReadOnlyList<EventHandlerReceipt> SingleSuccessReceiptList { get; }
         }
     }
 

@@ -278,6 +278,7 @@ public sealed class IdempotencyDecoratorTests
         _innerMock.Setup(p => p.ProcessAsync(It.IsAny<IMessage>(), It.IsAny<ProcessingContext>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ProcessingResult.Failed(exception));
         _policyMock.Setup(p => p.IsIdempotentFailure(exception)).Returns(true);
+        _loggerMock.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
 
         // Act
         await decorator.ProcessAsync(message, context, cancellationToken: TestContext.Current.CancellationToken);
@@ -546,6 +547,7 @@ public sealed class IdempotencyDecoratorTests
 
         _keyGeneratorMock.Setup(g => g.GenerateKey(It.IsAny<IMessage>(), It.IsAny<ProcessingContext>())).Returns("test-key");
         _storeMock.Setup(s => s.GetAsync("test-key", It.IsAny<CancellationToken>())).ReturnsAsync(cachedResponse);
+        _loggerMock.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
 
         // Act
         await decorator.ProcessAsync(message, context, cancellationToken: TestContext.Current.CancellationToken);
@@ -573,6 +575,7 @@ public sealed class IdempotencyDecoratorTests
         _storeMock.Setup(s => s.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((IdempotencyResponse?)null);
         _innerMock.Setup(p => p.ProcessAsync(It.IsAny<IMessage>(), It.IsAny<ProcessingContext>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ProcessingResult.Successful());
+        _loggerMock.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
 
         // Act
         await decorator.ProcessAsync(message, context, cancellationToken: TestContext.Current.CancellationToken);
@@ -602,6 +605,7 @@ public sealed class IdempotencyDecoratorTests
         _innerMock.Setup(p => p.ProcessAsync(It.IsAny<IMessage>(), It.IsAny<ProcessingContext>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ProcessingResult.Failed(exception));
         _policyMock.Setup(p => p.IsIdempotentFailure(exception)).Returns(true);
+        _loggerMock.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
 
         // Act
         await decorator.ProcessAsync(message, context, cancellationToken: TestContext.Current.CancellationToken);
@@ -677,6 +681,7 @@ public sealed class IdempotencyDecoratorTests
         _storeMock.Setup(s => s.GetAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((IdempotencyResponse?)null);
         _innerMock.Setup(p => p.ProcessAsync(It.IsAny<IMessage>(), It.IsAny<ProcessingContext>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ProcessingResult.Successful());
+        _loggerMock.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
 
         // Act
         await decorator.ProcessAsync(message, context, cancellationToken);
@@ -705,6 +710,7 @@ public sealed class IdempotencyDecoratorTests
         _innerMock.Setup(p => p.ProcessAsync(It.IsAny<IMessage>(), It.IsAny<ProcessingContext>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ProcessingResult.Failed(exception));
         _policyMock.Setup(p => p.IsIdempotentFailure(exception)).Returns(true);
+        _loggerMock.Setup(l => l.IsEnabled(It.IsAny<LogLevel>())).Returns(true);
 
         // Act
         await decorator.ProcessAsync(message, context, cancellationToken);

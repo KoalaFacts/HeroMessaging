@@ -105,7 +105,7 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
     }
 
     /// <inheritdoc />
-    public override async ValueTask<ProcessingResult> ProcessAsync(
+    public override ValueTask<ProcessingResult> ProcessAsync(
         IMessage message,
         ProcessingContext context,
         CancellationToken cancellationToken = default)
@@ -114,97 +114,252 @@ public sealed class IdempotencyDecorator : MessageProcessorDecorator
         var idempotencyKey = _policy.KeyGenerator.GenerateKey(message, context);
 
         // Check cache for existing response
-        IdempotencyResponse? cachedResponse;
+        ValueTask<IdempotencyResponse?> readTask;
         try
         {
-            cachedResponse = await _store.GetAsync(idempotencyKey, cancellationToken).ConfigureAwait(false);
+            readTask = _store.GetAsync(idempotencyKey, cancellationToken);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested && !ErrorClassifier.IsCritical(ex))
         {
-            // An unavailable store must not stop processing: run the handler without deduplication.
-            _logger.LogWarning(ex,
-                "Idempotency store read failed for message {MessageId} with key {IdempotencyKey}; processing without deduplication",
+            LogStoreReadFailure(ex, message.MessageId, idempotencyKey);
+            return ExecuteAndStoreSyncOrAsync(message, context, idempotencyKey, cancellationToken);
+        }
+
+        if (!readTask.IsCompletedSuccessfully)
+        {
+            return CompleteReadAndProcessAsync(readTask, message, context, idempotencyKey, cancellationToken);
+        }
+
+        var cachedResponse = readTask.Result;
+        if (cachedResponse != null)
+        {
+            return new ValueTask<ProcessingResult>(HandleCacheHit(message.MessageId, idempotencyKey, cachedResponse));
+        }
+
+        return ExecuteAndStoreSyncOrAsync(message, context, idempotencyKey, cancellationToken);
+    }
+
+    private ValueTask<ProcessingResult> ExecuteAndStoreSyncOrAsync(
+        IMessage message,
+        ProcessingContext context,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug(
+                "Processing message {MessageId} with idempotency key {IdempotencyKey}",
                 message.MessageId,
                 idempotencyKey);
+        }
+
+        var innerTask = _inner.ProcessAsync(message, context, cancellationToken);
+        if (!innerTask.IsCompletedSuccessfully)
+        {
+            return CompleteInnerAndStoreAsync(innerTask, message, context, idempotencyKey, cancellationToken);
+        }
+
+        var result = innerTask.Result;
+        ValueTask storeTask;
+        try
+        {
+            storeTask = StoreResultAsync(message, context, idempotencyKey, result, cancellationToken);
+        }
+        catch (Exception ex) when (!ErrorClassifier.IsCritical(ex))
+        {
+            LogStoreWriteFailure(ex, message.MessageId, idempotencyKey);
+            return new ValueTask<ProcessingResult>(result);
+        }
+
+        if (storeTask.IsCompletedSuccessfully)
+        {
+            storeTask.GetAwaiter().GetResult();
+            return new ValueTask<ProcessingResult>(result);
+        }
+
+        return CompleteStoreAsync(storeTask, message.MessageId, idempotencyKey, result);
+    }
+
+    private async ValueTask<ProcessingResult> CompleteReadAndProcessAsync(
+        ValueTask<IdempotencyResponse?> readTask,
+        IMessage message,
+        ProcessingContext context,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        IdempotencyResponse? cachedResponse;
+        try
+        {
+            cachedResponse = await readTask.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested && !ErrorClassifier.IsCritical(ex))
+        {
+            LogStoreReadFailure(ex, message.MessageId, idempotencyKey);
             cachedResponse = null;
         }
 
         if (cachedResponse != null)
         {
-            _logger.LogInformation(
-                "Idempotent request detected for message {MessageId} with key {IdempotencyKey}, returning cached {Status} response",
-                message.MessageId,
-                idempotencyKey,
-                cachedResponse.Status);
-
-            return cachedResponse.Status == IdempotencyStatus.Success
-                ? ProcessingResult.Successful(data: cachedResponse.SuccessResult)
-                : ReconstructFailure(cachedResponse);
+            return HandleCacheHit(message.MessageId, idempotencyKey, cachedResponse);
         }
 
-        // Execute inner processor
-        _logger.LogDebug(
-            "Processing message {MessageId} with idempotency key {IdempotencyKey}",
-            message.MessageId,
-            idempotencyKey);
+        return await ExecuteAndStoreSyncOrAsync(message, context, idempotencyKey, cancellationToken).ConfigureAwait(false);
+    }
 
-        var result = await _inner.ProcessAsync(message, context, cancellationToken).ConfigureAwait(false);
-
-        // Store result based on outcome and policy. The handler has already run, so a failed or
-        // cancelled write is logged and never replaces the handler's real result.
+    private async ValueTask<ProcessingResult> CompleteInnerAndStoreAsync(
+        ValueTask<ProcessingResult> innerTask,
+        IMessage message,
+        ProcessingContext context,
+        string idempotencyKey,
+        CancellationToken cancellationToken)
+    {
+        var result = await innerTask.ConfigureAwait(false);
         try
         {
             await StoreResultAsync(message, context, idempotencyKey, result, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (!ErrorClassifier.IsCritical(ex))
         {
-            _logger.LogWarning(ex,
-                "Idempotency store write failed for message {MessageId} with key {IdempotencyKey}; a redelivery will be processed again",
-                message.MessageId,
-                idempotencyKey);
+            LogStoreWriteFailure(ex, message.MessageId, idempotencyKey);
         }
 
         return result;
     }
 
-    private async ValueTask StoreResultAsync(IMessage message, ProcessingContext context, string idempotencyKey,
+    private async ValueTask<ProcessingResult> CompleteStoreAsync(
+        ValueTask storeTask,
+        Guid messageId,
+        string idempotencyKey,
+        ProcessingResult result)
+    {
+        try
+        {
+            await storeTask.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ErrorClassifier.IsCritical(ex))
+        {
+            LogStoreWriteFailure(ex, messageId, idempotencyKey);
+        }
+
+        return result;
+    }
+
+    private ProcessingResult HandleCacheHit(Guid messageId, string idempotencyKey, IdempotencyResponse cachedResponse)
+    {
+        if (_logger.IsEnabled(LogLevel.Information))
+        {
+            _logger.LogInformation(
+                "Idempotent request detected for message {MessageId} with key {IdempotencyKey}, returning cached {Status} response",
+                messageId,
+                idempotencyKey,
+                cachedResponse.Status);
+        }
+
+        return cachedResponse.Status == IdempotencyStatus.Success
+            ? ProcessingResult.Successful(data: cachedResponse.SuccessResult)
+            : ReconstructFailure(cachedResponse);
+    }
+
+    private void LogStoreReadFailure(Exception ex, Guid messageId, string idempotencyKey)
+    {
+        _logger.LogWarning(ex,
+            "Idempotency store read failed for message {MessageId} with key {IdempotencyKey}; processing without deduplication",
+            messageId,
+            idempotencyKey);
+    }
+
+    private void LogStoreWriteFailure(Exception ex, Guid messageId, string idempotencyKey)
+    {
+        _logger.LogWarning(ex,
+            "Idempotency store write failed for message {MessageId} with key {IdempotencyKey}; a redelivery will be processed again",
+            messageId,
+            idempotencyKey);
+    }
+
+    private ValueTask StoreResultAsync(IMessage message, ProcessingContext context, string idempotencyKey,
         ProcessingResult result, CancellationToken cancellationToken)
     {
         if (result.Success)
         {
-            if (context.Metadata.TryGetValue(IdempotencyExecutionControl.MetadataKey, out var controlObj) &&
-                controlObj is IdempotencyExecutionControl { SuppressSuccessCaching: true })
+            if (context.GetMetadataReference<IdempotencyExecutionControl>(IdempotencyExecutionControl.MetadataKey) is { SuppressSuccessCaching: true })
             {
-                return;
+                return default;
             }
 
-            await _store.StoreSuccessAsync(
+            var storeTask = _store.StoreSuccessAsync(
                 idempotencyKey,
                 result.Data,
                 _policy.SuccessTtl,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
 
-            _logger.LogDebug(
-                "Stored successful result for message {MessageId} with TTL {SuccessTtl}",
-                message.MessageId,
-                _policy.SuccessTtl);
+            if (storeTask.IsCompletedSuccessfully)
+            {
+                storeTask.GetAwaiter().GetResult();
+                if (_logger.IsEnabled(LogLevel.Debug))
+                {
+                    _logger.LogDebug(
+                        "Stored successful result for message {MessageId} with TTL {SuccessTtl}",
+                        message.MessageId,
+                        _policy.SuccessTtl);
+                }
+
+                return default;
+            }
+
+            return CompleteStoreSuccessAsync(storeTask, message.MessageId);
         }
-        else if (_policy.CacheFailures &&
-                 result.Exception != null &&
-                 !IdempotencyFailureClassifier.IsNonCacheable(result.Exception) &&
-                 _policy.IsIdempotentFailure(result.Exception))
+
+        if (_policy.CacheFailures &&
+            result.Exception != null &&
+            !IdempotencyFailureClassifier.IsNonCacheable(result.Exception) &&
+            _policy.IsIdempotentFailure(result.Exception))
         {
-            await _store.StoreFailureAsync(
+            var storeTask = _store.StoreFailureAsync(
                 idempotencyKey,
                 result.Exception,
                 _policy.FailureTtl,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken);
 
+            if (storeTask.IsCompletedSuccessfully)
+            {
+                storeTask.GetAwaiter().GetResult();
+                LogStoredFailure(message.MessageId, result.Exception);
+                return default;
+            }
+
+            return CompleteStoreFailureAsync(storeTask, message.MessageId, result.Exception);
+        }
+
+        return default;
+    }
+
+    private async ValueTask CompleteStoreSuccessAsync(ValueTask storeTask, Guid messageId)
+    {
+        await storeTask.ConfigureAwait(false);
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug(
+                "Stored successful result for message {MessageId} with TTL {SuccessTtl}",
+                messageId,
+                _policy.SuccessTtl);
+        }
+    }
+
+    private async ValueTask CompleteStoreFailureAsync(ValueTask storeTask, Guid messageId, Exception exception)
+    {
+        await storeTask.ConfigureAwait(false);
+        LogStoredFailure(messageId, exception);
+    }
+
+    private void LogStoredFailure(Guid messageId, Exception exception)
+    {
+        if (_logger.IsEnabled(LogLevel.Warning))
+        {
             _logger.LogWarning(
                 "Stored idempotent failure for message {MessageId} with TTL {FailureTtl}: {ExceptionType}",
-                message.MessageId,
+                messageId,
                 _policy.FailureTtl,
-                result.Exception.GetType().Name);
+                exception.GetType().Name);
         }
     }
 

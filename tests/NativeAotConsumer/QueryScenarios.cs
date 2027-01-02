@@ -139,11 +139,8 @@ internal static class QueryScenarios
         using (var provider = Services(static (query, _) => Task.FromResult(query.Value)).BuildServiceProvider())
         {
             await using var processor = QueryProcessor.CreateAot(new PlainProvider(provider));
-            if (RuntimeFeature.IsDynamicCodeSupported)
-                Require(await processor.SendAsync(new ProbeQuery("plain")) == "plain", "custom non-keyed JIT provider");
-            else
-                Require(await Capture(processor.SendAsync(new ProbeQuery("plain"))) is InvalidOperationException error &&
-                    error.Message.Contains("AddGeneratedHandlers", StringComparison.Ordinal), "unsupported custom AOT provider fails explicitly");
+            Require(await Capture(processor.SendAsync(new ProbeQuery("plain"))) is InvalidOperationException error &&
+                error.Message.Contains("AddGeneratedHandlers", StringComparison.Ordinal), "unsupported custom AOT provider fails explicitly");
 
             // 16. Monomorphic typed SendQueryAsync & generated DispatchAsync work on NativeAOT even with plain provider!
             Require(await processor.SendQueryAsync<ProbeQuery, string>(new ProbeQuery("typed")).WaitAsync(TimeSpan.FromSeconds(5)) == "typed",

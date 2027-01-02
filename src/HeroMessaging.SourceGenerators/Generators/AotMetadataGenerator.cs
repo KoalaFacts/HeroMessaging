@@ -109,6 +109,7 @@ public class AotMetadataGenerator : IIncrementalGenerator
 
         if (symbol is null ||
             symbol.IsAbstract ||
+            symbol.IsRefLikeType ||
             symbol.TypeParameters.Length > 0 ||
             HasOpenGenericContainingType(symbol) ||
             !IsAccessibleToGeneratedExtension(symbol))
@@ -420,7 +421,11 @@ public class AotMetadataGenerator : IIncrementalGenerator
             sb.Append(char.IsLetterOrDigit(ch) || ch == '_' ? ch : '_');
         }
 
-        return sb.ToString();
+        var sanitized = sb.ToString();
+        return SyntaxFacts.GetKeywordKind(sanitized) != SyntaxKind.None ||
+               SyntaxFacts.GetContextualKeywordKind(sanitized) != SyntaxKind.None
+            ? "@" + sanitized
+            : sanitized;
     }
 
     private sealed record DiscoveredTypeInfo(

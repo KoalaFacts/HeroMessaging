@@ -29,7 +29,7 @@ public class RateLimitingDecorator(
     /// <param name="context">The processing context.</param>
     /// <param name="cancellationToken">Cancellation token for cooperative cancellation.</param>
     /// <returns>A processing result indicating success or failure with rate limit details.</returns>
-    public override async ValueTask<ProcessingResult> ProcessAsync(
+    public override ValueTask<ProcessingResult> ProcessAsync(
         IMessage message,
         ProcessingContext context,
         CancellationToken cancellationToken = default)
@@ -40,36 +40,70 @@ public class RateLimitingDecorator(
         var messageType = message.GetType().Name;
 
         // Attempt to acquire rate limit permit
-        var rateLimitResult = await _rateLimiter.AcquireAsync(
+        var acquireTask = _rateLimiter.AcquireAsync(
             key: messageType,
             permits: 1,
             cancellationToken);
 
-        if (!rateLimitResult.IsAllowed)
+        if (acquireTask.IsCompletedSuccessfully)
         {
-            // Rate limited - log and return failure
-            _logger.LogWarning(
-                "Message {MessageId} of type {MessageType} was rate limited. Retry after {RetryAfter}. Reason: {Reason}",
-                message.MessageId,
-                messageType,
-                rateLimitResult.RetryAfter,
-                rateLimitResult.ReasonPhrase);
+            var rateLimitResult = acquireTask.Result;
+            if (!rateLimitResult.IsAllowed)
+            {
+                return new ValueTask<ProcessingResult>(HandleRateLimited(message, messageType, rateLimitResult));
+            }
 
-            return ProcessingResult.Failed(
-                new InvalidOperationException($"Rate limit exceeded: {rateLimitResult.ReasonPhrase}"),
-                $"Rate limit exceeded for message type {messageType}. {rateLimitResult.ReasonPhrase}");
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                _logger.LogDebug(
+                    "Message {MessageId} of type {MessageType} acquired rate limit permit. Remaining: {RemainingPermits}",
+                    message.MessageId,
+                    messageType,
+                    rateLimitResult.RemainingPermits);
+            }
+
+            return _inner.ProcessAsync(message, context, cancellationToken);
         }
 
-        // Permit acquired - proceed with processing
-        _logger.LogDebug(
-            "Message {MessageId} of type {MessageType} acquired rate limit permit. Remaining: {RemainingPermits}",
+        return CompleteAcquireAsync(acquireTask, message, messageType, context, cancellationToken);
+    }
+
+    private async ValueTask<ProcessingResult> CompleteAcquireAsync(
+        ValueTask<RateLimitResult> acquireTask,
+        IMessage message,
+        string messageType,
+        ProcessingContext context,
+        CancellationToken cancellationToken)
+    {
+        var rateLimitResult = await acquireTask.ConfigureAwait(false);
+        if (!rateLimitResult.IsAllowed)
+        {
+            return HandleRateLimited(message, messageType, rateLimitResult);
+        }
+
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            _logger.LogDebug(
+                "Message {MessageId} of type {MessageType} acquired rate limit permit. Remaining: {RemainingPermits}",
+                message.MessageId,
+                messageType,
+                rateLimitResult.RemainingPermits);
+        }
+
+        return await _inner.ProcessAsync(message, context, cancellationToken).ConfigureAwait(false);
+    }
+
+    private ProcessingResult HandleRateLimited(IMessage message, string messageType, RateLimitResult rateLimitResult)
+    {
+        _logger.LogWarning(
+            "Message {MessageId} of type {MessageType} was rate limited. Retry after {RetryAfter}. Reason: {Reason}",
             message.MessageId,
             messageType,
-            rateLimitResult.RemainingPermits);
+            rateLimitResult.RetryAfter,
+            rateLimitResult.ReasonPhrase);
 
-        // Process message through inner processor
-        var result = await _inner.ProcessAsync(message, context, cancellationToken);
-
-        return result;
+        return ProcessingResult.Failed(
+            new InvalidOperationException($"Rate limit exceeded: {rateLimitResult.ReasonPhrase}"),
+            $"Rate limit exceeded for message type {messageType}. {rateLimitResult.ReasonPhrase}");
     }
 }

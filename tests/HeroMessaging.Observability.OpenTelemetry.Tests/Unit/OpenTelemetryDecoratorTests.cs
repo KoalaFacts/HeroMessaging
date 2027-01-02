@@ -4,6 +4,7 @@ using HeroMessaging.Observability.OpenTelemetry;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using System.Diagnostics;
+using System.Threading.Tasks.Sources;
 using Xunit;
 
 namespace HeroMessaging.Observability.OpenTelemetry.Tests;
@@ -252,6 +253,69 @@ public class OpenTelemetryDecoratorTests : IDisposable
         // Act & Assert
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
             decorator.ProcessAsync(message, context, cts.Token).AsTask());
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task ProcessAsync_AsyncCompletion_RestoresCallerActivityCurrent()
+    {
+        using var root = new Activity("root").Start();
+        var tcs = new TaskCompletionSource<ProcessingResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var message = new TestMessage { MessageId = Guid.NewGuid() };
+        var context = new ProcessingContext("TestComponent");
+
+        _innerProcessor
+            .Setup(x => x.ProcessAsync(message, context, It.IsAny<CancellationToken>()))
+            .Returns(new ValueTask<ProcessingResult>(tcs.Task));
+
+        var decorator = new OpenTelemetryDecorator(_innerProcessor.Object, _fakeTimeProvider);
+        var pending = decorator.ProcessAsync(message, context, TestContext.Current.CancellationToken);
+
+        Assert.Same(root, Activity.Current);
+        tcs.SetResult(ProcessingResult.Successful());
+        Assert.True((await pending).Success);
+        Assert.Same(root, Activity.Current);
+        Assert.False(Activity.Current!.IsStopped);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task ProcessAsync_PooledValueTaskSourceSyncSuccess_IsConsumedOnce()
+    {
+        using var root = new Activity("root").Start();
+        var message = new TestMessage { MessageId = Guid.NewGuid() };
+        var context = new ProcessingContext("TestComponent");
+        var inner = new SingleUseValueTaskProcessor();
+        var decorator = new OpenTelemetryDecorator(inner, _fakeTimeProvider);
+
+        var result = await decorator.ProcessAsync(message, context, TestContext.Current.CancellationToken);
+
+        Assert.True(result.Success);
+        Assert.Equal(1, inner.GetResultCalls);
+        Assert.Same(root, Activity.Current);
+    }
+
+    private sealed class SingleUseValueTaskProcessor : IMessageProcessor, IValueTaskSource<ProcessingResult>
+    {
+        private bool _consumed;
+        public int GetResultCalls { get; private set; }
+
+        public ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
+        {
+            _consumed = false;
+            return new ValueTask<ProcessingResult>(this, token: 1);
+        }
+
+        public ProcessingResult GetResult(short token)
+        {
+            if (_consumed || token != 1) throw new InvalidOperationException("IValueTaskSource double-consumed!");
+            _consumed = true;
+            GetResultCalls++;
+            return ProcessingResult.Successful();
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => token == 1 ? ValueTaskSourceStatus.Succeeded : ValueTaskSourceStatus.Faulted;
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => continuation(state);
     }
 
     public void Dispose()

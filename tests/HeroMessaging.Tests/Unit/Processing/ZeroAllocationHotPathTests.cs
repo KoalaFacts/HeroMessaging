@@ -1,10 +1,18 @@
 using System.Reflection;
+using System.Threading.Tasks.Sources;
 using HeroMessaging.Abstractions.Commands;
 using HeroMessaging.Abstractions.Configuration;
+using HeroMessaging.Abstractions.ErrorHandling;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Handlers;
+using HeroMessaging.Abstractions.Idempotency;
+using HeroMessaging.Abstractions.Messages;
+using HeroMessaging.Abstractions.Policies;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Queries;
+using HeroMessaging.Abstractions.Validation;
+using HeroMessaging.Idempotency;
+using HeroMessaging.Idempotency.Decorators;
 using HeroMessaging.Processing;
 using HeroMessaging.Processing.Decorators;
 using Microsoft.Extensions.DependencyInjection;
@@ -492,6 +500,301 @@ public sealed class ZeroAllocationHotPathTests
         await counter.Completed.WaitAsync(TimeSpan.FromSeconds(5), ct);
         // MS.DI GetService(IEnumerable<T>) allocates a 32 B array per call plus amortized Channel segment chunks.
         Assert.True(allocatedPerEvent <= 64.0, $"Expected <= 64 B/event on producer path, actual {allocatedPerEvent:F2} B/event.");
+    }
+
+    [Fact]
+    public void MetricsDecorator_AndInMemoryMetricsCollector_ZeroAllocationsOnSyncSuccess()
+    {
+        var collector = new InMemoryMetricsCollector();
+        var processor = new MetricsDecorator(new SyncSuccessProcessor(), collector, TimeProvider.System);
+        var message = new PingEvent();
+        var context = new ProcessingContext("Test");
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(processor.ProcessAsync(message, context, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            var task = processor.ProcessAsync(message, context, CancellationToken.None);
+            Assert.True(task.IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+        var snapshot = collector.GetSnapshot();
+        Assert.Equal((long)(WarmupIterations + MeasuredIterations), snapshot[$"messages.{nameof(PingEvent)}.succeeded"]);
+    }
+
+    [Fact]
+    public void ErrorHandlingDecorator_ZeroAllocationsOnSyncSuccess()
+    {
+        var processor = new ErrorHandlingDecorator(new SyncSuccessProcessor(), new NoOpErrorHandler(), NullLogger<ErrorHandlingDecorator>.Instance, TimeProvider.System);
+        var message = new PingEvent();
+        var context = new ProcessingContext("Test");
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(processor.ProcessAsync(message, context, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            var task = processor.ProcessAsync(message, context, CancellationToken.None);
+            Assert.True(task.IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void ValidationDecorator_AndCompositeValidator_ZeroAllocationsOnSyncValid()
+    {
+        var validator = new CompositeValidator(new AlwaysValidValidator(), new AlwaysValidValidator());
+        var processor = new ValidationDecorator(new SyncSuccessProcessor(), validator, NullLogger<ValidationDecorator>.Instance);
+        var message = new PingEvent();
+        var context = new ProcessingContext("Test");
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(processor.ProcessAsync(message, context, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            var task = processor.ProcessAsync(message, context, CancellationToken.None);
+            Assert.True(task.IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void RateLimitingDecorator_ZeroAllocationsOnSyncAllowed()
+    {
+        var processor = new RateLimitingDecorator(new SyncSuccessProcessor(), new AlwaysAllowRateLimiter(), NullLogger<RateLimitingDecorator>.Instance);
+        var message = new PingEvent();
+        var context = new ProcessingContext("Test");
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(processor.ProcessAsync(message, context, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            var task = processor.ProcessAsync(message, context, CancellationToken.None);
+            Assert.True(task.IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void CircuitBreakerDecorator_ZeroAllocationsOnSyncClosedSuccess()
+    {
+        var processor = new CircuitBreakerDecorator(new SyncSuccessProcessor(), NullLogger<CircuitBreakerDecorator>.Instance, TimeProvider.System);
+        var message = new PingEvent();
+        var context = new ProcessingContext("Test");
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(processor.ProcessAsync(message, context, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            var task = processor.ProcessAsync(message, context, CancellationToken.None);
+            Assert.True(task.IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void IdempotencyDecorator_WithCorrelationOverlay_DoesNotMaterializeMetadata()
+    {
+        var store = new SyncNullIdempotencyStore();
+        var policy = new FixedKeyIdempotencyPolicy("fixed-key");
+        var processor = new IdempotencyDecorator(new SyncSuccessProcessor(), store, policy, NullLogger<IdempotencyDecorator>.Instance, TimeProvider.System);
+        var message = new PingEvent();
+        var context = new ProcessingContext("Test").WithCorrelation(message.MessageId, "corr-1", "cause-1");
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(processor.ProcessAsync(message, context, CancellationToken.None).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            var task = processor.ProcessAsync(message, context, CancellationToken.None);
+            Assert.True(task.IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public async Task EventBus_PublishAndWaitAsync_SingleHandlerReusesImmutableSuccessReceiptList()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var provider = new ServiceCollection()
+            .AddSingleton(TimeProvider.System)
+            .AddSingleton<IEventHandler<PingEvent>>(new CountingEventHandler(10))
+            .BuildServiceProvider();
+        await using var eventBus = new EventBus(provider, NullLogger<EventBus>.Instance);
+        var @event = new PingEvent();
+
+        var first = await eventBus.PublishAndWaitAsync(@event, ct);
+        var second = await eventBus.PublishAndWaitAsync(@event, ct);
+
+        Assert.True(first.Success);
+        Assert.True(second.Success);
+        Assert.Same(first.Handlers, second.Handlers);
+        Assert.Same(first.Handlers[0], second.Handlers[0]);
+    }
+
+    [Fact]
+    public async Task Decorators_DoNotDoubleConsumePooledValueTaskSourceOnSyncSuccess()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var message = new PingEvent();
+        var context = new ProcessingContext("Test");
+        var pooledInner = new SingleUseValueTaskProcessor();
+
+        var metrics = new MetricsDecorator(pooledInner, new InMemoryMetricsCollector(), TimeProvider.System);
+        var breaker = new CircuitBreakerDecorator(pooledInner, NullLogger<CircuitBreakerDecorator>.Instance, TimeProvider.System);
+        var errors = new ErrorHandlingDecorator(pooledInner, new NoOpErrorHandler(), NullLogger<ErrorHandlingDecorator>.Instance, TimeProvider.System);
+
+        Assert.True((await metrics.ProcessAsync(message, context, ct)).Success);
+        Assert.Equal(1, pooledInner.GetResultCalls);
+        Assert.True((await breaker.ProcessAsync(message, context, ct)).Success);
+        Assert.Equal(2, pooledInner.GetResultCalls);
+        Assert.True((await errors.ProcessAsync(message, context, ct)).Success);
+        Assert.Equal(3, pooledInner.GetResultCalls);
+
+        var pooledStore = new SingleUseStore();
+        var idempotency = new IdempotencyDecorator(
+            new SyncSuccessProcessor(),
+            pooledStore,
+            new FixedKeyIdempotencyPolicy("pooled-key"),
+            NullLogger<IdempotencyDecorator>.Instance,
+            TimeProvider.System);
+        Assert.True((await idempotency.ProcessAsync(message, context, ct)).Success);
+        Assert.Equal(1, pooledStore.StoreSuccessGetResultCalls);
+    }
+
+    private sealed class SingleUseValueTaskProcessor : IMessageProcessor, IValueTaskSource<ProcessingResult>
+    {
+        private short _version;
+        private bool _consumed;
+        public int GetResultCalls { get; private set; }
+
+        public ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
+        {
+            _version++;
+            _consumed = false;
+            return new ValueTask<ProcessingResult>(this, _version);
+        }
+
+        public ProcessingResult GetResult(short token)
+        {
+            if (_consumed || token != _version) throw new InvalidOperationException("IValueTaskSource double-consumed!");
+            _consumed = true;
+            GetResultCalls++;
+            return ProcessingResult.Successful();
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => token == _version ? ValueTaskSourceStatus.Succeeded : ValueTaskSourceStatus.Faulted;
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => continuation(state);
+    }
+
+    private sealed class SingleUseStore : IIdempotencyStore, IValueTaskSource
+    {
+        private short _version;
+        private bool _consumed;
+        public int StoreSuccessGetResultCalls { get; private set; }
+
+        public ValueTask<IdempotencyResponse?> GetAsync(string idempotencyKey, CancellationToken cancellationToken = default) => default;
+        public ValueTask StoreSuccessAsync(string idempotencyKey, object? result, TimeSpan ttl, CancellationToken cancellationToken = default)
+        {
+            _version++;
+            _consumed = false;
+            return new ValueTask(this, _version);
+        }
+        public ValueTask StoreFailureAsync(string idempotencyKey, Exception exception, TimeSpan ttl, CancellationToken cancellationToken = default) => default;
+        public ValueTask<bool> ExistsAsync(string idempotencyKey, CancellationToken cancellationToken = default) => new(false);
+        public ValueTask<int> CleanupExpiredAsync(CancellationToken cancellationToken = default) => new(0);
+
+        public void GetResult(short token)
+        {
+            if (_consumed || token != _version) throw new InvalidOperationException("IValueTaskSource double-consumed!");
+            _consumed = true;
+            StoreSuccessGetResultCalls++;
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => token == _version ? ValueTaskSourceStatus.Succeeded : ValueTaskSourceStatus.Faulted;
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) => continuation(state);
+    }
+
+    private sealed class SyncSuccessProcessor : IMessageProcessor
+    {
+        private static readonly ValueTask<ProcessingResult> Ok = new(ProcessingResult.Successful());
+        public ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default) => Ok;
+    }
+
+    private sealed class NoOpErrorHandler : IErrorHandler
+    {
+        public Task<ErrorHandlingResult> HandleErrorAsync<T>(T message, Exception error, ErrorContext context, CancellationToken cancellationToken = default) where T : IMessage
+            => Task.FromResult(ErrorHandlingResult.Discard("unused"));
+    }
+
+    private sealed class AlwaysValidValidator : IMessageValidator
+    {
+        private static readonly ValueTask<ValidationResult> Valid = new(ValidationResult.Success());
+        public ValueTask<ValidationResult> ValidateAsync(IMessage message, CancellationToken cancellationToken = default) => Valid;
+    }
+
+    private sealed class AlwaysAllowRateLimiter : IRateLimiter
+    {
+        private static readonly ValueTask<RateLimitResult> Allowed = new(RateLimitResult.Success(remainingPermits: 100));
+        public ValueTask<RateLimitResult> AcquireAsync(string? key = null, int permits = 1, CancellationToken cancellationToken = default) => Allowed;
+        public RateLimiterStatistics GetStatistics(string? key = null) => new();
+    }
+
+    private sealed class SyncNullIdempotencyStore : IIdempotencyStore
+    {
+        public ValueTask<IdempotencyResponse?> GetAsync(string idempotencyKey, CancellationToken cancellationToken = default) => default;
+        public ValueTask StoreSuccessAsync(string idempotencyKey, object? result, TimeSpan ttl, CancellationToken cancellationToken = default) => default;
+        public ValueTask StoreFailureAsync(string idempotencyKey, Exception exception, TimeSpan ttl, CancellationToken cancellationToken = default) => default;
+        public ValueTask<bool> ExistsAsync(string idempotencyKey, CancellationToken cancellationToken = default) => new(false);
+        public ValueTask<int> CleanupExpiredAsync(CancellationToken cancellationToken = default) => new(0);
+    }
+
+    private sealed class FixedKeyIdempotencyPolicy(string key) : IIdempotencyPolicy
+    {
+        public IIdempotencyKeyGenerator KeyGenerator { get; } = new FixedKeyGenerator(key);
+        public TimeSpan SuccessTtl => TimeSpan.FromMinutes(1);
+        public TimeSpan FailureTtl => TimeSpan.FromMinutes(1);
+        public bool CacheFailures => false;
+        public bool IsIdempotentFailure(Exception exception) => false;
+
+        private sealed class FixedKeyGenerator(string key) : IIdempotencyKeyGenerator
+        {
+            public string GenerateKey(IMessage message, ProcessingContext context) => key;
+        }
     }
 
     private sealed class PingEvent : IEvent

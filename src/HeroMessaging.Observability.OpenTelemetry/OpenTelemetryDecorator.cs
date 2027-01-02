@@ -16,13 +16,16 @@ public class OpenTelemetryDecorator(IMessageProcessor inner, TimeProvider timePr
     /// Executes process async.
     /// </summary>
 
-    public override async ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
+    public override ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
     {
         var messageType = message.GetType().Name;
         var startTime = _timeProvider.GetTimestamp();
 
+        // Capture caller Activity so we restore ExecutionContext across sync and async exits.
+        var previousActivity = Activity.Current;
+
         // Start OpenTelemetry activity for message processing
-        using var activity = HeroMessagingInstrumentation.StartProcessActivity(message, context.Component);
+        var activity = HeroMessagingInstrumentation.StartProcessActivity(message, context.Component);
 
         // Add retry count if applicable
         if (context.RetryCount > 0 && activity != null)
@@ -30,44 +33,94 @@ public class OpenTelemetryDecorator(IMessageProcessor inner, TimeProvider timePr
             activity.SetTag("messaging.retry_count", context.RetryCount);
         }
 
+        ValueTask<ProcessingResult> pending;
         try
         {
-            var result = await _innerProcessor.ProcessAsync(message, context, cancellationToken).ConfigureAwait(false);
-            var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
-
-            // Record processing duration metric
-            HeroMessagingInstrumentation.RecordProcessingDuration(messageType, elapsedMs);
-
-            if (!result.Success)
-            {
-                // Record failure and set activity status
-                var reason = result.Message ?? result.Exception?.Message ?? "Unknown";
-                HeroMessagingInstrumentation.RecordMessageFailed(messageType, reason);
-
-                if (result.Exception != null)
-                {
-                    HeroMessagingInstrumentation.SetError(activity, result.Exception);
-                }
-                else
-                {
-                    activity?.SetStatus(ActivityStatusCode.Error, reason);
-                }
-            }
-
-            return result;
+            pending = _innerProcessor.ProcessAsync(message, context, cancellationToken);
         }
         catch (Exception ex)
         {
-            var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+            using (activity)
+            {
+                RecordException(activity, messageType, startTime, ex);
+            }
 
-            // Record failure and set activity error status
-            HeroMessagingInstrumentation.RecordMessageFailed(messageType, ex.Message);
-            HeroMessagingInstrumentation.SetError(activity, ex);
-
-            // Record processing duration even for failures
-            HeroMessagingInstrumentation.RecordProcessingDuration(messageType, elapsedMs);
-
+            Activity.Current = previousActivity;
             throw;
         }
+
+        if (pending.IsCompletedSuccessfully)
+        {
+            var result = pending.Result;
+            using (activity)
+            {
+                RecordOutcome(activity, messageType, startTime, result);
+            }
+
+            Activity.Current = previousActivity;
+            return new ValueTask<ProcessingResult>(result);
+        }
+
+        var continuation = CompleteAsync(pending, activity, messageType, startTime);
+        Activity.Current = previousActivity;
+        return continuation;
+    }
+
+    private async ValueTask<ProcessingResult> CompleteAsync(
+        ValueTask<ProcessingResult> pending,
+        Activity? activity,
+        string messageType,
+        long startTime)
+    {
+        using (activity)
+        {
+            try
+            {
+                var result = await pending.ConfigureAwait(false);
+                RecordOutcome(activity, messageType, startTime, result);
+                return result;
+            }
+            catch (Exception ex)
+            {
+                RecordException(activity, messageType, startTime, ex);
+                throw;
+            }
+        }
+    }
+
+    private void RecordOutcome(Activity? activity, string messageType, long startTime, ProcessingResult result)
+    {
+        var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+
+        // Record processing duration metric
+        HeroMessagingInstrumentation.RecordProcessingDuration(messageType, elapsedMs);
+
+        if (!result.Success)
+        {
+            // Record failure and set activity status
+            var reason = result.Message ?? result.Exception?.Message ?? "Unknown";
+            HeroMessagingInstrumentation.RecordMessageFailed(messageType, reason);
+
+            if (result.Exception != null)
+            {
+                HeroMessagingInstrumentation.SetError(activity, result.Exception);
+            }
+            else
+            {
+                activity?.SetStatus(ActivityStatusCode.Error, reason);
+            }
+        }
+    }
+
+    private void RecordException(Activity? activity, string messageType, long startTime, Exception ex)
+    {
+        var elapsedMs = _timeProvider.GetElapsedTime(startTime).TotalMilliseconds;
+
+        // Record failure and set activity error status
+        HeroMessagingInstrumentation.RecordMessageFailed(messageType, ex.Message);
+        HeroMessagingInstrumentation.SetError(activity, ex);
+
+        // Record processing duration even for failures
+        HeroMessagingInstrumentation.RecordProcessingDuration(messageType, elapsedMs);
     }
 }
