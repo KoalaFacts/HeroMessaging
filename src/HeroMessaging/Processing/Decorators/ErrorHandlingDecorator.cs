@@ -24,13 +24,121 @@ public class ErrorHandlingDecorator(
     /// Executes process async.
     /// </summary>
 
-    public override async ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
+    public override ValueTask<ProcessingResult> ProcessAsync(IMessage message, ProcessingContext context, CancellationToken cancellationToken = default)
     {
-        var retryCount = 0;
-        Exception? lastException = null;
-
-        while (retryCount <= _maxRetries)
+        ValueTask<ProcessingResult> firstAttempt;
+        try
         {
+            firstAttempt = _inner.ProcessAsync(message, context, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            return HandleFailureAndContinueAsync(message, context, ex, retryCount: 0, cancellationToken);
+        }
+
+        if (firstAttempt.IsCompletedSuccessfully)
+        {
+            var result = firstAttempt.Result;
+            if (result.Success || result.Exception == null)
+            {
+                return firstAttempt;
+            }
+
+            return HandleFailureAndContinueAsync(message, context, result.Exception, retryCount: 0, cancellationToken);
+        }
+
+        return CompleteFirstAttemptAsync(firstAttempt, message, context, cancellationToken);
+    }
+
+    private async ValueTask<ProcessingResult> CompleteFirstAttemptAsync(
+        ValueTask<ProcessingResult> firstAttempt,
+        IMessage message,
+        ProcessingContext context,
+        CancellationToken cancellationToken)
+    {
+        Exception? lastException;
+        try
+        {
+            var result = await firstAttempt.ConfigureAwait(false);
+            if (result.Success || result.Exception == null)
+            {
+                return result;
+            }
+
+            lastException = result.Exception;
+        }
+        catch (Exception ex)
+        {
+            lastException = ex;
+        }
+
+        return await HandleFailureAndContinueAsync(message, context, lastException, retryCount: 0, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<ProcessingResult> HandleFailureAndContinueAsync(
+        IMessage message,
+        ProcessingContext context,
+        Exception lastException,
+        int retryCount,
+        CancellationToken cancellationToken)
+    {
+        var currentException = lastException;
+
+        while (true)
+        {
+            _logger.LogError(currentException,
+                "Error processing message {MessageId} of type {MessageType}. Attempt {RetryCount}/{MaxRetries}",
+                message.MessageId, message.GetType().Name, retryCount + 1, _maxRetries + 1);
+
+            var errorContext = new ErrorContext
+            {
+                RetryCount = retryCount,
+                MaxRetries = _maxRetries,
+                Component = context.Component,
+                FirstFailureTime = context.FirstFailureTime ?? _timeProvider.GetUtcNow(),
+                LastFailureTime = _timeProvider.GetUtcNow(),
+                Metadata = context.Metadata.ToDictionary(kvp => kvp.Key, kvp => kvp.Value)
+            };
+
+            var errorResult = await _errorHandler.HandleErrorAsync(message, currentException, errorContext, cancellationToken).ConfigureAwait(false);
+
+            switch (errorResult.Action)
+            {
+                case ErrorAction.Retry:
+                    retryCount++;
+                    context = context.WithRetry(retryCount, context.FirstFailureTime);
+
+                    if (errorResult.RetryDelay.HasValue)
+                    {
+                        _logger.LogDebug("Waiting {Delay}ms before retry", errorResult.RetryDelay.Value.TotalMilliseconds);
+                        await CompatibilityHelpers.DelayAsync(errorResult.RetryDelay.Value, _timeProvider, cancellationToken).ConfigureAwait(false);
+                    }
+                    break;
+
+                case ErrorAction.SendToDeadLetter:
+                    _logger.LogWarning("Message {MessageId} sent to dead letter queue: {Reason}",
+                        message.MessageId, errorResult.Reason);
+                    return ProcessingResult.Failed(currentException, $"Sent to DLQ: {errorResult.Reason}");
+
+                case ErrorAction.Discard:
+                    _logger.LogWarning("Message {MessageId} discarded: {Reason}",
+                        message.MessageId, errorResult.Reason);
+                    return ProcessingResult.Failed(currentException, $"Discarded: {errorResult.Reason}");
+
+                case ErrorAction.Escalate:
+                    _logger.LogCritical(currentException, "Critical error processing message {MessageId}. Escalating.",
+                        message.MessageId);
+                    throw currentException;
+                default:
+                    retryCount++;
+                    break;
+            }
+
+            if (retryCount > _maxRetries)
+            {
+                break;
+            }
+
             try
             {
                 var result = await _inner.ProcessAsync(message, context, cancellationToken).ConfigureAwait(false);
@@ -51,69 +159,16 @@ public class ErrorHandlingDecorator(
                     return result;
                 }
 
-                lastException = result.Exception;
+                currentException = result.Exception;
             }
             catch (Exception ex)
             {
-                lastException = ex;
+                currentException = ex;
             }
-
-            if (lastException != null)
-            {
-                _logger.LogError(lastException,
-                    "Error processing message {MessageId} of type {MessageType}. Attempt {RetryCount}/{MaxRetries}",
-                    message.MessageId, message.GetType().Name, retryCount + 1, _maxRetries + 1);
-
-                var errorContext = new ErrorContext
-                {
-                    RetryCount = retryCount,
-                    MaxRetries = _maxRetries,
-                    Component = context.Component,
-                    FirstFailureTime = context.FirstFailureTime ?? _timeProvider.GetUtcNow(),
-                    LastFailureTime = _timeProvider.GetUtcNow(),
-                    Metadata = context.Metadata.ToDictionary(kvp => kvp.Key, kvp => kvp.Value)
-                };
-
-                var errorResult = await _errorHandler.HandleErrorAsync(message, lastException, errorContext, cancellationToken).ConfigureAwait(false);
-
-                switch (errorResult.Action)
-                {
-                    case ErrorAction.Retry:
-                        retryCount++;
-                        context = context.WithRetry(retryCount, context.FirstFailureTime);
-
-                        if (errorResult.RetryDelay.HasValue)
-                        {
-                            _logger.LogDebug("Waiting {Delay}ms before retry", errorResult.RetryDelay.Value.TotalMilliseconds);
-                            await CompatibilityHelpers.DelayAsync(errorResult.RetryDelay.Value, _timeProvider, cancellationToken).ConfigureAwait(false);
-                        }
-                        continue;
-
-                    case ErrorAction.SendToDeadLetter:
-                        _logger.LogWarning("Message {MessageId} sent to dead letter queue: {Reason}",
-                            message.MessageId, errorResult.Reason);
-                        return ProcessingResult.Failed(lastException, $"Sent to DLQ: {errorResult.Reason}");
-
-                    case ErrorAction.Discard:
-                        _logger.LogWarning("Message {MessageId} discarded: {Reason}",
-                            message.MessageId, errorResult.Reason);
-                        return ProcessingResult.Failed(lastException, $"Discarded: {errorResult.Reason}");
-
-                    case ErrorAction.Escalate:
-                        _logger.LogCritical(lastException, "Critical error processing message {MessageId}. Escalating.",
-                            message.MessageId);
-                        throw lastException;
-                    default:
-                        break;
-                }
-            }
-
-            retryCount++;
         }
 
         // Max retries exceeded
         _logger.LogError("Message {MessageId} failed after {MaxRetries} retries", message.MessageId, _maxRetries);
-        return ProcessingResult.Failed(lastException ?? new Exception("Processing failed"),
-            $"Failed after {_maxRetries} retries");
+        return ProcessingResult.Failed(currentException, $"Failed after {_maxRetries} retries");
     }
 }

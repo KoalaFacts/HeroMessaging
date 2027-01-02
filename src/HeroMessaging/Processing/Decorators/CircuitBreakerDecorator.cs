@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Processing;
@@ -32,7 +31,7 @@ public class CircuitBreakerDecorator : MessageProcessorDecorator
     /// Executes process async.
     /// </summary>
 
-    public override async ValueTask<ProcessingResult> ProcessAsync(
+    public override ValueTask<ProcessingResult> ProcessAsync(
         IMessage message,
         ProcessingContext context,
         CancellationToken cancellationToken = default)
@@ -44,54 +43,83 @@ public class CircuitBreakerDecorator : MessageProcessorDecorator
                 _state.CurrentState,
                 message.MessageId);
 
-            return ProcessingResult.Failed(
+            return new ValueTask<ProcessingResult>(ProcessingResult.Failed(
                 new CircuitBreakerOpenException($"Circuit breaker is {_state.CurrentState}"),
-                $"Circuit breaker is {_state.CurrentState}");
+                $"Circuit breaker is {_state.CurrentState}"));
         }
 
+        ValueTask<ProcessingResult> pending;
         try
         {
-            var result = await _inner.ProcessAsync(message, context, cancellationToken).ConfigureAwait(false);
+            pending = _inner.ProcessAsync(message, context, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            RecordException(ex);
+            throw;
+        }
 
-            if (result.Success)
-            {
-                _state.RecordSuccess();
+        if (pending.IsCompletedSuccessfully)
+        {
+            RecordOutcome(pending.Result);
+            return pending;
+        }
 
-                if (_state.StateChanged)
-                {
-                    _logger.LogInformation(
-                        "Circuit breaker state changed to {State} after success",
-                        _state.CurrentState);
-                }
-            }
-            else
-            {
-                _state.RecordFailure();
+        return CompleteAsync(pending);
+    }
 
-                if (_state.StateChanged)
-                {
-                    _logger.LogWarning(
-                        "Circuit breaker state changed to {State} after failure. Failure rate: {Rate:P}",
-                        _state.CurrentState,
-                        _state.FailureRate);
-                }
-            }
-
+    private async ValueTask<ProcessingResult> CompleteAsync(ValueTask<ProcessingResult> pending)
+    {
+        try
+        {
+            var result = await pending.ConfigureAwait(false);
+            RecordOutcome(result);
             return result;
         }
         catch (Exception ex)
+        {
+            RecordException(ex);
+            throw;
+        }
+    }
+
+    private void RecordOutcome(ProcessingResult result)
+    {
+        if (result.Success)
+        {
+            _state.RecordSuccess();
+
+            if (_state.StateChanged)
+            {
+                _logger.LogInformation(
+                    "Circuit breaker state changed to {State} after success",
+                    _state.CurrentState);
+            }
+        }
+        else
         {
             _state.RecordFailure();
 
             if (_state.StateChanged)
             {
-                _logger.LogError(ex,
-                    "Circuit breaker state changed to {State} after exception. Failure rate: {Rate:P}",
+                _logger.LogWarning(
+                    "Circuit breaker state changed to {State} after failure. Failure rate: {Rate:P}",
                     _state.CurrentState,
                     _state.FailureRate);
             }
+        }
+    }
 
-            throw;
+    private void RecordException(Exception ex)
+    {
+        _state.RecordFailure();
+
+        if (_state.StateChanged)
+        {
+            _logger.LogError(ex,
+                "Circuit breaker state changed to {State} after exception. Failure rate: {Rate:P}",
+                _state.CurrentState,
+                _state.FailureRate);
         }
     }
 }
@@ -137,9 +165,12 @@ public class CircuitBreakerOptions
 /// </summary>
 internal class CircuitBreakerState(CircuitBreakerOptions options, TimeProvider timeProvider)
 {
+    private const int BucketCount = 64;
+
     private readonly CircuitBreakerOptions _options = options;
     private readonly TimeProvider _timeProvider = timeProvider;
-    private readonly ConcurrentQueue<(DateTimeOffset Timestamp, bool Success)> _results = new();
+    private readonly long _bucketTicks = Math.Max(1L, options.SamplingDuration.Ticks / BucketCount);
+    private readonly WindowBucket[] _buckets = CreateEmptyBuckets();
     private DateTimeOffset _lastStateChange = timeProvider.GetUtcNow();
     private int _halfOpenSuccesses;
 #if NET9_0_OR_GREATER
@@ -183,11 +214,10 @@ internal class CircuitBreakerState(CircuitBreakerOptions options, TimeProvider t
     public void RecordSuccess()
     {
         var now = _timeProvider.GetUtcNow();
-        _results.Enqueue((now, true));
-        CleanOldResults(now);
 
         lock (_stateLock)
         {
+            RecordBucket(now, success: true);
             StateChanged = false;
 
             if (CurrentState == CircuitState.HalfOpen)
@@ -204,17 +234,16 @@ internal class CircuitBreakerState(CircuitBreakerOptions options, TimeProvider t
     public void RecordFailure()
     {
         var now = _timeProvider.GetUtcNow();
-        _results.Enqueue((now, false));
-        CleanOldResults(now);
 
         lock (_stateLock)
         {
+            RecordBucket(now, success: false);
             StateChanged = false;
 
             switch (CurrentState)
             {
                 case CircuitState.Closed:
-                    if (ShouldOpen())
+                    if (ShouldOpen(now))
                     {
                         TransitionTo(CircuitState.Open);
                     }
@@ -235,11 +264,12 @@ internal class CircuitBreakerState(CircuitBreakerOptions options, TimeProvider t
     {
         get
         {
-            var validResults = GetValidResults();
-            if (!validResults.Any()) return 0;
-
-            var failures = validResults.Count(r => !r.Success);
-            return (double)failures / validResults.Count;
+            var now = _timeProvider.GetUtcNow();
+            lock (_stateLock)
+            {
+                var (total, failures) = GetWindowTotals(now);
+                return total == 0 ? 0 : (double)failures / total;
+            }
         }
     }
 
@@ -258,33 +288,80 @@ internal class CircuitBreakerState(CircuitBreakerOptions options, TimeProvider t
         }
     }
 
-    private bool ShouldOpen()
+    private bool ShouldOpen(DateTimeOffset now)
     {
-        var validResults = GetValidResults();
+        var (total, failures) = GetWindowTotals(now);
 
-        if (validResults.Count < _options.MinimumThroughput)
+        if (total < _options.MinimumThroughput)
             return false;
 
-        var failures = validResults.Count(r => !r.Success);
-        var failureRate = (double)failures / validResults.Count;
+        var failureRate = (double)failures / total;
 
         return failures >= _options.FailureThreshold ||
                failureRate >= _options.FailureRateThreshold;
     }
 
-    private List<(DateTimeOffset Timestamp, bool Success)> GetValidResults()
+    private void RecordBucket(DateTimeOffset now, bool success)
     {
-        var cutoff = _timeProvider.GetUtcNow() - _options.SamplingDuration;
-        return [.. _results.Where(r => r.Timestamp >= cutoff)];
+        var nowTicks = now.UtcTicks;
+        var bucketIndex = nowTicks / _bucketTicks;
+        var slot = (int)((ulong)bucketIndex % BucketCount);
+        ref var bucket = ref _buckets[slot];
+
+        if (bucket.BucketIndex != bucketIndex)
+        {
+            bucket.BucketIndex = bucketIndex;
+            bucket.Successes = 0;
+            bucket.Failures = 0;
+        }
+
+        bucket.LastTicks = nowTicks;
+        if (success)
+        {
+            bucket.Successes++;
+        }
+        else
+        {
+            bucket.Failures++;
+        }
     }
 
-    private void CleanOldResults(DateTimeOffset now)
+    private (int Total, int Failures) GetWindowTotals(DateTimeOffset now)
     {
-        var cutoff = now - _options.SamplingDuration;
-        while (_results.TryPeek(out var result) && result.Timestamp < cutoff)
+        var cutoffTicks = (now - _options.SamplingDuration).UtcTicks;
+        var successes = 0;
+        var failures = 0;
+
+        for (var i = 0; i < BucketCount; i++)
         {
-            _results.TryDequeue(out _);
+            ref readonly var bucket = ref _buckets[i];
+            if (bucket.BucketIndex != long.MinValue && bucket.LastTicks >= cutoffTicks)
+            {
+                successes += bucket.Successes;
+                failures += bucket.Failures;
+            }
         }
+
+        return (successes + failures, failures);
+    }
+
+    private static WindowBucket[] CreateEmptyBuckets()
+    {
+        var buckets = new WindowBucket[BucketCount];
+        for (var i = 0; i < buckets.Length; i++)
+        {
+            buckets[i].BucketIndex = long.MinValue;
+        }
+
+        return buckets;
+    }
+
+    private struct WindowBucket
+    {
+        public long BucketIndex;
+        public long LastTicks;
+        public int Successes;
+        public int Failures;
     }
 }
 

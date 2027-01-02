@@ -6,6 +6,8 @@ namespace HeroMessaging.Abstractions.Events;
 /// </summary>
 public sealed class EventPublishReceipt
 {
+    private static readonly IReadOnlyList<EventHandlerReceipt> EmptyHandlers = Array.AsReadOnly(Array.Empty<EventHandlerReceipt>());
+
     /// <summary>Creates a snapshot of all handler delivery outcomes.</summary>
     /// <param name="messageId">The event identifier captured before publication.</param>
     /// <param name="handlers">Outcomes in handler registration order.</param>
@@ -23,7 +25,7 @@ public sealed class EventPublishReceipt
         var snapshot = handlers is EventHandlerReceipt[] array
             ? (array.Length == 0 ? [] : (EventHandlerReceipt[])array.Clone())
             : [.. handlers];
-        Handlers = Array.AsReadOnly(snapshot);
+        Handlers = snapshot.Length == 0 ? EmptyHandlers : Array.AsReadOnly(snapshot);
         Success = ComputeSuccess(snapshot);
     }
 
@@ -31,8 +33,15 @@ public sealed class EventPublishReceipt
     {
         _ = takeOwnership;
         MessageId = messageId;
-        Handlers = Array.AsReadOnly(ownedSnapshot);
+        Handlers = ownedSnapshot.Length == 0 ? EmptyHandlers : Array.AsReadOnly(ownedSnapshot);
         Success = ComputeSuccess(ownedSnapshot);
+    }
+
+    internal EventPublishReceipt(Guid messageId, IReadOnlyList<EventHandlerReceipt> prebuiltHandlers, bool success)
+    {
+        MessageId = messageId;
+        Handlers = prebuiltHandlers;
+        Success = success;
     }
 
     private static bool ComputeSuccess(EventHandlerReceipt[] snapshot)
