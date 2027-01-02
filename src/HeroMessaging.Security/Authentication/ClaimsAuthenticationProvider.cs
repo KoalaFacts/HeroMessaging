@@ -128,7 +128,11 @@ public sealed class ClaimsAuthenticationProvider : IAuthenticationProvider
 #else
                 var written = Encoding.UTF8.GetBytes(apiKey.AsSpan(), utf8Buffer);
 #endif
-                CryptoCompat.TryComputeHmacSha256(_keyPepper, utf8Buffer[..written], digest, out _);
+                if (!CryptoCompat.TryComputeHmacSha256(_keyPepper, utf8Buffer[..written], digest, out var digestWritten)
+                    || digestWritten != KeyDigestSize)
+                {
+                    throw new System.Security.Cryptography.CryptographicException("Failed to compute API key digest.");
+                }
                 return KeyDigest.FromBytes(digest);
             }
             finally
@@ -149,7 +153,11 @@ public sealed class ClaimsAuthenticationProvider : IAuthenticationProvider
 #else
             var written = Encoding.UTF8.GetBytes(apiKey.AsSpan(), rented);
 #endif
-            CryptoCompat.TryComputeHmacSha256(_keyPepper, rented.AsSpan(0, written), digest, out _);
+            if (!CryptoCompat.TryComputeHmacSha256(_keyPepper, rented.AsSpan(0, written), digest, out var digestWritten)
+                || digestWritten != KeyDigestSize)
+            {
+                throw new System.Security.Cryptography.CryptographicException("Failed to compute API key digest.");
+            }
             return KeyDigest.FromBytes(digest);
         }
         finally

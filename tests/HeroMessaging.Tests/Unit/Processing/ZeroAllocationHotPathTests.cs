@@ -952,6 +952,52 @@ public sealed class ZeroAllocationHotPathTests
     }
 
     [Fact]
+    public async Task TokenBucketRateLimiter_ConcurrentDispose_LeavesZeroScopedBuckets()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        for (var round = 0; round < 50; round++)
+        {
+            var limiter = new TokenBucketRateLimiter(new TokenBucketOptions
+            {
+                Capacity = 10,
+                RefillRate = 1.0,
+                Behavior = RateLimitBehavior.Reject,
+                EnableScoping = true,
+                MaxScopedKeys = 64
+            }, TimeProvider.System);
+
+            using var start = new ManualResetEventSlim(false);
+            var tasks = new Task[4];
+            for (var t = 0; t < tasks.Length; t++)
+            {
+                var workerId = t;
+                tasks[t] = Task.Run(async () =>
+                {
+                    start.Wait(ct);
+                    for (var i = 0; i < 100; i++)
+                    {
+                        try
+                        {
+                            await limiter.AcquireAsync($"scope-{workerId}-{i}", 1, ct).ConfigureAwait(false);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            break;
+                        }
+                    }
+                }, ct);
+            }
+
+            start.Set();
+            await Task.Yield();
+            limiter.Dispose();
+            await Task.WhenAll(tasks);
+
+            Assert.Equal(0, limiter.ScopedBucketCount);
+        }
+    }
+
+    [Fact]
     public void TokenBucketRateLimiter_SyncAcquireAndReject_AllocatesZeroBytes_AndEnforcesMaxScopedKeys()
     {
         var timeProvider = new FakeTimeProvider(DateTimeOffset.UtcNow);

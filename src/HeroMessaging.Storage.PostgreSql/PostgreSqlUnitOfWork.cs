@@ -54,7 +54,7 @@ public class PostgreSqlUnitOfWork : IUnitOfWork
 
         _outboxStorage = new Lazy<IOutboxStorage>(() => new PostgreSqlOutboxStorage(Connection, Transaction, _timeProvider, _jsonSerializer, typeResolver));
         _inboxStorage = new Lazy<IInboxStorage>(() => new PostgreSqlInboxStorage(Connection, Transaction, _timeProvider, _jsonSerializer, typeResolver));
-        _queueStorage = new Lazy<IQueueStorage>(() => new PostgreSqlQueueStorage(Connection, Transaction, _timeProvider, _jsonSerializer));
+        _queueStorage = new Lazy<IQueueStorage>(() => new PostgreSqlQueueStorage(Connection, Transaction, _timeProvider, _jsonSerializer, typeResolver));
         _messageStorage = new Lazy<IMessageStorage>(() => new PostgreSqlMessageStorage(Connection, Transaction, _timeProvider, _jsonSerializer, typeResolver));
     }
     /// <summary>

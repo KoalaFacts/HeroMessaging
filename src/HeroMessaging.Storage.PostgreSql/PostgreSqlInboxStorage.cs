@@ -522,39 +522,73 @@ public class PostgreSqlInboxStorage : IInboxStorage, IInboxClaimStorage
             }
 
             var entries = new List<InboxEntry>();
-            using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            List<(string Id, string Error)>? poisonRows = null;
+            using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
             {
-                var messageId = reader.GetString(0);
-                var messageType = reader.GetString(1);
-                var payload = reader.GetString(2);
-                var source = reader.IsDBNull(3) ? null : reader.GetString(3);
-                var status = PostgreSqlCompat.ParseEnum<InboxStatus>(reader.GetString(4));
-                var receivedAt = reader.GetFieldValue<DateTimeOffset>(5);
-                var processedAt = reader.IsDBNull(6) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(6);
-                var error = reader.IsDBNull(7) ? null : reader.GetString(7);
-                var requireIdempotency = reader.GetBoolean(8);
-                var deduplicationWindowMinutes = reader.IsDBNull(9) ? (int?)null : reader.GetInt32(9);
-
-                var message = DeserializeMessage(messageType, payload);
-
-                entries.Add(new InboxEntry
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    Id = messageId,
-                    Message = message,
-                    Options = new InboxOptions
+                    var messageId = reader.GetString(0);
+                    var messageType = reader.GetString(1);
+                    var payload = reader.GetString(2);
+                    var source = reader.IsDBNull(3) ? null : reader.GetString(3);
+                    var status = PostgreSqlCompat.ParseEnum<InboxStatus>(reader.GetString(4));
+                    var receivedAt = reader.GetFieldValue<DateTimeOffset>(5);
+                    var processedAt = reader.IsDBNull(6) ? (DateTimeOffset?)null : reader.GetFieldValue<DateTimeOffset>(6);
+                    var error = reader.IsDBNull(7) ? null : reader.GetString(7);
+                    var requireIdempotency = reader.GetBoolean(8);
+                    var deduplicationWindowMinutes = reader.IsDBNull(9) ? (int?)null : reader.GetInt32(9);
+
+                    IMessage message;
+                    try
                     {
-                        Source = source,
-                        RequireIdempotency = requireIdempotency,
-                        DeduplicationWindow = deduplicationWindowMinutes.HasValue
-                            ? TimeSpan.FromMinutes(deduplicationWindowMinutes.Value)
-                            : null
-                    },
-                    Status = status,
-                    ReceivedAt = receivedAt,
-                    ProcessedAt = processedAt,
-                    Error = error
-                });
+                        message = DeserializeMessage(messageType, payload);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Isolate poison rows so one corrupt or unresolvable message cannot block healthy rows.
+                        if (status == InboxStatus.Pending)
+                        {
+                            (poisonRows ??= []).Add((messageId, ex.Message));
+                        }
+                        continue;
+                    }
+
+                    entries.Add(new InboxEntry
+                    {
+                        Id = messageId,
+                        Message = message,
+                        Options = new InboxOptions
+                        {
+                            Source = source,
+                            RequireIdempotency = requireIdempotency,
+                            DeduplicationWindow = deduplicationWindowMinutes.HasValue
+                                ? TimeSpan.FromMinutes(deduplicationWindowMinutes.Value)
+                                : null
+                        },
+                        Status = status,
+                        ReceivedAt = receivedAt,
+                        ProcessedAt = processedAt,
+                        Error = error
+                    });
+                }
+            }
+
+            if (poisonRows is not null)
+            {
+                var failedAt = _timeProvider.GetUtcNow();
+                var failSql = $"""
+                    UPDATE {_tableName}
+                    SET status = 'Failed', processed_at = @processed_at, error = @error
+                    WHERE id = @id AND status = 'Pending'
+                    """;
+                foreach (var (poisonId, poisonError) in poisonRows)
+                {
+                    using var failCommand = new NpgsqlCommand(failSql, connection, transaction);
+                    failCommand.Parameters.AddWithValue("id", poisonId);
+                    failCommand.Parameters.AddWithValue("processed_at", failedAt);
+                    failCommand.Parameters.AddWithValue("error", poisonError);
+                    await failCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
 
             return entries;

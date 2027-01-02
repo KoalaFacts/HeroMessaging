@@ -89,6 +89,10 @@ public sealed class PostgreSqlSqlInjectionChaosTests
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("123table")]
     [InlineData("public; DROP TABLE messages")]
     [InlineData("public\"--")]
     [InlineData("my table")]
@@ -97,11 +101,20 @@ public sealed class PostgreSqlSqlInjectionChaosTests
     [InlineData("table\0name")]
     [InlineData("table$tag$")]
     [InlineData("a.b")]
-    public void ValidateSqlIdentifier_AndGetFullTableName_RejectHostileIdentifiers(string hostile)
+    public void ValidateSqlIdentifier_AndGetFullTableName_RejectHostileIdentifiers(string? hostile)
     {
         var options = new PostgreSqlStorageOptions { Schema = "public" };
 
         Assert.Throws<ArgumentException>(() => PostgreSqlStorageOptions.ValidateSqlIdentifier(hostile, "tableName"));
-        Assert.Throws<ArgumentException>(() => options.GetFullTableName(hostile));
+        Assert.Throws<ArgumentException>(() => options.GetFullTableName(hostile!));
+    }
+
+    [Theory]
+    [InlineData("public")]
+    [InlineData("Biz")]
+    [InlineData("_my_table_1")]
+    public void ValidateSqlIdentifier_AcceptsValidIdentifiers(string valid)
+    {
+        PostgreSqlStorageOptions.ValidateSqlIdentifier(valid, "tableName");
     }
 }

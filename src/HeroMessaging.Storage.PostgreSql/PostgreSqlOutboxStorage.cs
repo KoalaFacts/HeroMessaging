@@ -378,10 +378,37 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
             }
 
             var entries = new List<OutboxEntry>();
-            using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            List<(string Id, string Error)>? poisonRows = null;
+            using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
             {
-                entries.Add(ReadEntry(reader));
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var id = reader.GetString(0);
+                    try
+                    {
+                        entries.Add(ReadEntry(reader));
+                    }
+                    catch (Exception ex)
+                    {
+                        (poisonRows ??= []).Add((id, ex.Message));
+                    }
+                }
+            }
+
+            if (poisonRows is not null)
+            {
+                var failSql = $"""
+                    UPDATE {_tableName}
+                    SET status = 'Failed', last_error = @error
+                    WHERE id = @id AND status = 'Pending'
+                    """;
+                foreach (var (poisonId, poisonError) in poisonRows)
+                {
+                    using var failCommand = new NpgsqlCommand(failSql, connection, transaction);
+                    failCommand.Parameters.AddWithValue("id", poisonId);
+                    failCommand.Parameters.AddWithValue("error", poisonError);
+                    await failCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
 
             return entries;
@@ -477,9 +504,40 @@ public class PostgreSqlOutboxStorage : IExternalOutboxStorage
         command.Parameters.Add(new NpgsqlParameter("lease_duration", NpgsqlDbType.Interval) { Value = leaseDuration });
 
         var claims = new List<OutboxLease>();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-            claims.Add(new OutboxLease(ReadEntry(reader), token));
+        List<(string Id, string Error)>? poisonRows = null;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var id = reader.GetString(0);
+                try
+                {
+                    claims.Add(new OutboxLease(ReadEntry(reader), token));
+                }
+                catch (Exception ex)
+                {
+                    (poisonRows ??= []).Add((id, ex.Message));
+                }
+            }
+        }
+
+        if (poisonRows is not null)
+        {
+            var failSql = $"""
+                UPDATE {_tableName}
+                SET status = 'Failed', last_error = @error, lease_token = NULL, lease_expires_at = NULL
+                WHERE id = @id AND lease_token = @token
+                """;
+            foreach (var (poisonId, poisonError) in poisonRows)
+            {
+                using var failCommand = new NpgsqlCommand(failSql, connection);
+                failCommand.Parameters.AddWithValue("id", poisonId);
+                failCommand.Parameters.AddWithValue("token", token);
+                failCommand.Parameters.AddWithValue("error", poisonError);
+                await failCommand.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         return claims;
     }
 

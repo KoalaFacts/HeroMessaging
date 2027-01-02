@@ -27,11 +27,18 @@ internal static class CryptoCompat
     {
 #if NETSTANDARD2_0
         var temp = new byte[destination.Length];
-        using (var rng = RandomNumberGenerator.Create())
+        try
         {
-            rng.GetBytes(temp);
+            using (var rng = RandomNumberGenerator.Create())
+            {
+                rng.GetBytes(temp);
+            }
+            temp.CopyTo(destination);
         }
-        temp.CopyTo(destination);
+        finally
+        {
+            ZeroMemory(temp);
+        }
 #else
         RandomNumberGenerator.Fill(destination);
 #endif
@@ -89,11 +96,24 @@ internal static class CryptoCompat
             return false;
         }
 
-        using var hmac = new HMACSHA256(key);
-        var hash = hmac.ComputeHash(data.ToArray());
-        hash.CopyTo(destination);
-        bytesWritten = hash.Length;
-        return true;
+        var dataCopy = data.ToArray();
+        byte[]? hash = null;
+        try
+        {
+            using var hmac = new HMACSHA256(key);
+            hash = hmac.ComputeHash(dataCopy);
+            hash.CopyTo(destination);
+            bytesWritten = hash.Length;
+            return true;
+        }
+        finally
+        {
+            ZeroMemory(dataCopy);
+            if (hash is not null)
+            {
+                ZeroMemory(hash);
+            }
+        }
 #elif NET5_0_OR_GREATER
         return HMACSHA256.TryHashData(key, data, destination, out bytesWritten);
 #else
@@ -117,11 +137,19 @@ internal static class CryptoCompat
 
         var input = plaintext.ToArray();
         var output = new byte[cipher.GetOutputSize(input.Length)];
-        int len = cipher.ProcessBytes(input, 0, input.Length, output, 0);
-        cipher.DoFinal(output, len);
+        try
+        {
+            int len = cipher.ProcessBytes(input, 0, input.Length, output, 0);
+            cipher.DoFinal(output, len);
 
-        output.AsSpan(0, input.Length).CopyTo(ciphertext);
-        output.AsSpan(input.Length, tagSizeBytes).CopyTo(tag);
+            output.AsSpan(0, input.Length).CopyTo(ciphertext);
+            output.AsSpan(input.Length, tagSizeBytes).CopyTo(tag);
+        }
+        finally
+        {
+            ZeroMemory(input);
+            ZeroMemory(output);
+        }
     }
 
     public static void DecryptAesGcm(
@@ -139,14 +167,26 @@ internal static class CryptoCompat
             cipher.Init(false, parameters);
 
             var combined = new byte[ciphertext.Length + tag.Length];
-            ciphertext.CopyTo(combined);
-            tag.CopyTo(combined.AsSpan(ciphertext.Length));
+            byte[]? output = null;
+            try
+            {
+                ciphertext.CopyTo(combined);
+                tag.CopyTo(combined.AsSpan(ciphertext.Length));
 
-            var output = new byte[cipher.GetOutputSize(combined.Length)];
-            int len = cipher.ProcessBytes(combined, 0, combined.Length, output, 0);
-            len += cipher.DoFinal(output, len);
+                output = new byte[cipher.GetOutputSize(combined.Length)];
+                int len = cipher.ProcessBytes(combined, 0, combined.Length, output, 0);
+                len += cipher.DoFinal(output, len);
 
-            output.AsSpan(0, len).CopyTo(plaintext);
+                output.AsSpan(0, len).CopyTo(plaintext);
+            }
+            finally
+            {
+                ZeroMemory(combined);
+                if (output is not null)
+                {
+                    ZeroMemory(output);
+                }
+            }
         }
         catch (InvalidCipherTextException ex)
         {

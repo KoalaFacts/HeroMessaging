@@ -37,6 +37,42 @@ public sealed class DefaultMessageTypeResolverTests
     }
 
     [Fact]
+    public void Resolve_RejectsNonMessageTypesFromTypeGetTypeFallback()
+    {
+        var resolver = new DefaultMessageTypeResolver();
+
+        Assert.Null(resolver.Resolve(typeof(string).AssemblyQualifiedName!));
+        Assert.Null(resolver.Resolve(typeof(System.Diagnostics.Process).AssemblyQualifiedName!));
+        Assert.Null(resolver.Resolve(typeof(object).AssemblyQualifiedName!));
+        Assert.Equal(typeof(TestMessage), resolver.Resolve(typeof(TestMessage).AssemblyQualifiedName!));
+    }
+
+    [Fact]
+    public void Resolve_BoundsCacheUnderUnknownTypeFlood()
+    {
+        var calls = 0;
+        var resolver = new DefaultMessageTypeResolver(primaryResolver: null, fallbackResolver: _ =>
+        {
+            calls++;
+            return null;
+        });
+
+        for (var i = 0; i < 4500; i++)
+        {
+            Assert.Null(resolver.Resolve($"Flood.Type{i}, Flood.Assembly"));
+        }
+
+        // First 4096 entries are cached; subsequent unique misses must not grow the cache unboundedly.
+        var callsBeforeRepeat = calls;
+        Assert.Null(resolver.Resolve("Flood.Type4499, Flood.Assembly"));
+        Assert.Equal(callsBeforeRepeat + 1, calls);
+
+        // Earlier cached entries still hit without re-invoking the fallback resolver.
+        Assert.Null(resolver.Resolve("Flood.Type0, Flood.Assembly"));
+        Assert.Equal(callsBeforeRepeat + 1, calls);
+    }
+
+    [Fact]
     public void Resolve_CachedLookup_AllocatesZeroBytes()
     {
         var resolver = new DefaultMessageTypeResolver();

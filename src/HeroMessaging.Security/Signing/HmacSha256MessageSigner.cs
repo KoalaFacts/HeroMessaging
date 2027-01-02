@@ -164,7 +164,7 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
 
     public bool TrySign(ReadOnlySpan<byte> data, Span<byte> signature, SecurityContext context, out int bytesWritten)
     {
-        if (_disposed || signature.Length < HashSize)
+        if (Volatile.Read(ref _disposed) || signature.Length < HashSize)
         {
             bytesWritten = 0;
             return false;
@@ -213,15 +213,15 @@ public sealed class HmacSha256MessageSigner : IMessageSigner, IDisposable
     /// </summary>
     public void Dispose()
     {
-        if (_disposed) return;
+        if (Volatile.Read(ref _disposed)) return;
 
         // Securely clear the key from memory
         CryptoCompat.ZeroMemory(_key);
-        _disposed = true;
+        Volatile.Write(ref _disposed, true);
     }
 
     private void ThrowIfDisposed()
     {
-        CryptoCompat.ThrowIfDisposed(_disposed, this);
+        CryptoCompat.ThrowIfDisposed(Volatile.Read(ref _disposed), this);
     }
 }
