@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 using HeroMessaging.Abstractions.Events;
 using HeroMessaging.Abstractions.Handlers;
@@ -12,6 +15,10 @@ internal static class EventHandlerInvokerCache
         .GetMethod(nameof(CreateInvoker), BindingFlags.NonPublic | BindingFlags.Static)
         ?? throw new InvalidOperationException($"Missing {nameof(CreateInvoker)}.");
 
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic event handler dispatch uses MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic event handler dispatch uses MakeGenericMethod. Use EventBus.CreateAot(...) with AddGeneratedHandlers() for NativeAOT.")]
+#endif
     public static Func<object, IEvent, CancellationToken, Task> Get(Type eventType) =>
         Invokers.GetOrAdd(eventType, static type =>
             (Func<object, IEvent, CancellationToken, Task>)(CreateMethod.MakeGenericMethod(type).Invoke(null, null)

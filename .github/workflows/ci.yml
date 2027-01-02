@@ -347,7 +347,7 @@ jobs:
           ./candidate/tests/HeroMessaging.Benchmarks/Comparison/Compare-InProcess.ps1 `
             -BaselineRoot ./baseline -CandidateRoot ./candidate `
             -OutputDirectory ./inprocess-results `
-            -MinimumBatchSeconds 10 -MaximumMessages 20000000
+            -MinimumBatchSeconds 10 -MaximumMessages 40000000
 
       - name: Upload comparison evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

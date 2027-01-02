@@ -1,4 +1,7 @@
 using System.Data;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Text.Json;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Messages;
@@ -28,6 +31,9 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
     /// Initializes a new instance of the <see cref="SqlServerInboxStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     public SqlServerInboxStorage(
         SqlServerStorageOptions options,
         TimeProvider timeProvider,
@@ -39,6 +45,9 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
     {
     }
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     internal SqlServerInboxStorage(
         SqlServerStorageOptions options,
         TimeProvider timeProvider,
@@ -63,6 +72,9 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
     /// Initializes a new instance of the <see cref="SqlServerInboxStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver for NativeAOT.")]
+#endif
     public SqlServerInboxStorage(
         SqlConnection connection,
         SqlTransaction? transaction,
@@ -77,6 +89,27 @@ public class SqlServerInboxStorage : IInboxStorage, IInboxClaimStorage
         _jsonOptionsProvider = jsonOptionsProvider ?? new DefaultJsonOptionsProvider();
 
         // Use default options when using shared connection
+        _options = new SqlServerStorageOptions { ConnectionString = connection.ConnectionString };
+        _tableName = _options.GetFullTableName(_options.InboxTableName);
+        _schemaInitializer = new SqlServerSchemaInitializer(_connectionProvider);
+    }
+
+    /// <summary>
+    /// Initializes a NativeAOT-compatible <see cref="SqlServerInboxStorage"/> with an explicit message type resolver.
+    /// </summary>
+    public SqlServerInboxStorage(
+        SqlConnection connection,
+        SqlTransaction? transaction,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver,
+        IJsonOptionsProvider? jsonOptionsProvider = null)
+    {
+        _connectionProvider = new SqlServerConnectionProvider(connection, transaction);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
+        _jsonOptionsProvider = jsonOptionsProvider ?? new DefaultJsonOptionsProvider();
         _options = new SqlServerStorageOptions { ConnectionString = connection.ConnectionString };
         _tableName = _options.GetFullTableName(_options.InboxTableName);
         _schemaInitializer = new SqlServerSchemaInitializer(_connectionProvider);

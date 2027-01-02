@@ -1,4 +1,7 @@
 using System.Data;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Utilities;
 using Npgsql;
@@ -22,7 +25,10 @@ public class PostgreSqlUnitOfWork : IUnitOfWork
     /// <summary>
     /// Initializes a new instance of the <see cref="PostgreSqlUnitOfWork"/> class.
     /// </summary>
-
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback JSON serializer and message type resolver use reflection. Use the constructor accepting IJsonSerializer and IMessageTypeResolver for NativeAOT.")]
+    [RequiresDynamicCode("Fallback JSON serializer uses reflection. Use the constructor accepting IJsonSerializer and IMessageTypeResolver for NativeAOT.")]
+#endif
     public PostgreSqlUnitOfWork(string connectionString, TimeProvider? timeProvider = null, IJsonSerializer? jsonSerializer = null)
     {
         Connection = new NpgsqlConnection(connectionString);
@@ -34,6 +40,22 @@ public class PostgreSqlUnitOfWork : IUnitOfWork
         _inboxStorage = new Lazy<IInboxStorage>(() => new PostgreSqlInboxStorage(Connection, Transaction, _timeProvider, _jsonSerializer));
         _queueStorage = new Lazy<IQueueStorage>(() => new PostgreSqlQueueStorage(Connection, Transaction, _timeProvider, _jsonSerializer));
         _messageStorage = new Lazy<IMessageStorage>(() => new PostgreSqlMessageStorage(Connection, Transaction, _timeProvider, _jsonSerializer));
+    }
+
+    /// <summary>
+    /// Initializes a NativeAOT-compatible <see cref="PostgreSqlUnitOfWork"/> with explicit serializer and message type resolver.
+    /// </summary>
+    public PostgreSqlUnitOfWork(string connectionString, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver typeResolver)
+    {
+        Connection = new NpgsqlConnection(connectionString);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        if (typeResolver is null) throw new ArgumentNullException(nameof(typeResolver));
+
+        _outboxStorage = new Lazy<IOutboxStorage>(() => new PostgreSqlOutboxStorage(Connection, Transaction, _timeProvider, _jsonSerializer, typeResolver));
+        _inboxStorage = new Lazy<IInboxStorage>(() => new PostgreSqlInboxStorage(Connection, Transaction, _timeProvider, _jsonSerializer, typeResolver));
+        _queueStorage = new Lazy<IQueueStorage>(() => new PostgreSqlQueueStorage(Connection, Transaction, _timeProvider, _jsonSerializer));
+        _messageStorage = new Lazy<IMessageStorage>(() => new PostgreSqlMessageStorage(Connection, Transaction, _timeProvider, _jsonSerializer, typeResolver));
     }
     /// <summary>
     /// Gets isolation level.
@@ -224,26 +246,51 @@ public class PostgreSqlUnitOfWork : IUnitOfWork
 /// <summary>
 /// Factory for creating PostgreSQL unit of work instances
 /// </summary>
-public class PostgreSqlUnitOfWorkFactory(string connectionString) : IUnitOfWorkFactory
+public class PostgreSqlUnitOfWorkFactory : IUnitOfWorkFactory
 {
-    private readonly string _connectionString = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
+    private readonly Func<PostgreSqlUnitOfWork> _createUnitOfWork;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="PostgreSqlUnitOfWorkFactory"/> class using reflection-based defaults.
+    /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Fallback JSON serializer and message type resolver use reflection. Use the constructor accepting IJsonSerializer and IMessageTypeResolver for NativeAOT.")]
+    [RequiresDynamicCode("Fallback JSON serializer uses reflection. Use the constructor accepting IJsonSerializer and IMessageTypeResolver for NativeAOT.")]
+#endif
+    public PostgreSqlUnitOfWorkFactory(string connectionString)
+    {
+        var connStr = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
+        _createUnitOfWork = () => new PostgreSqlUnitOfWork(connStr);
+    }
+
+    /// <summary>
+    /// Initializes a NativeAOT-compatible <see cref="PostgreSqlUnitOfWorkFactory"/> with explicit dependencies.
+    /// </summary>
+    public PostgreSqlUnitOfWorkFactory(string connectionString, TimeProvider timeProvider, IJsonSerializer jsonSerializer, IMessageTypeResolver typeResolver)
+    {
+        var connStr = connectionString ?? throw new ArgumentNullException(nameof(connectionString));
+        if (timeProvider is null) throw new ArgumentNullException(nameof(timeProvider));
+        if (jsonSerializer is null) throw new ArgumentNullException(nameof(jsonSerializer));
+        if (typeResolver is null) throw new ArgumentNullException(nameof(typeResolver));
+        _createUnitOfWork = () => new PostgreSqlUnitOfWork(connStr, timeProvider, jsonSerializer, typeResolver);
+    }
+
     /// <summary>
     /// Executes create async.
     /// </summary>
-
     public async Task<IUnitOfWork> CreateAsync(CancellationToken cancellationToken = default)
     {
-        var unitOfWork = new PostgreSqlUnitOfWork(_connectionString);
+        var unitOfWork = _createUnitOfWork();
         await unitOfWork.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         return unitOfWork;
     }
+
     /// <summary>
     /// Executes create async.
     /// </summary>
-
     public async Task<IUnitOfWork> CreateAsync(IsolationLevel isolationLevel, CancellationToken cancellationToken = default)
     {
-        var unitOfWork = new PostgreSqlUnitOfWork(_connectionString);
+        var unitOfWork = _createUnitOfWork();
         await unitOfWork.BeginTransactionAsync(isolationLevel, cancellationToken).ConfigureAwait(false);
         return unitOfWork;
     }

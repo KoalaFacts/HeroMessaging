@@ -1,4 +1,7 @@
 using System.Data;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Text.Json;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Messages;
@@ -27,6 +30,9 @@ public class SqlServerOutboxStorage : IOutboxStorage
     /// Initializes a new instance of the <see cref="SqlServerOutboxStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     public SqlServerOutboxStorage(
         SqlServerStorageOptions options,
         TimeProvider timeProvider,
@@ -35,6 +41,9 @@ public class SqlServerOutboxStorage : IOutboxStorage
     {
     }
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     internal SqlServerOutboxStorage(
         SqlServerStorageOptions options,
         TimeProvider timeProvider,
@@ -53,9 +62,39 @@ public class SqlServerOutboxStorage : IOutboxStorage
         };
     }
 
+    internal static SqlServerOutboxStorage CreateAot(
+        SqlServerStorageOptions options,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver) =>
+        new(options, timeProvider, jsonSerializer, typeResolver, aotMarker: true);
+
+    private SqlServerOutboxStorage(
+        SqlServerStorageOptions options,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver,
+        bool aotMarker)
+    {
+        _ = aotMarker;
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _tableName = _options.GetFullTableName(_options.OutboxTableName);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
+        _jsonOptions = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+            WriteIndented = false
+        };
+    }
+
     /// <summary>
     /// Constructor for transaction-aware operations with shared connection and transaction
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver for NativeAOT.")]
+#endif
     public SqlServerOutboxStorage(
         SqlConnection connection,
         SqlTransaction? transaction,
@@ -79,8 +118,35 @@ public class SqlServerOutboxStorage : IOutboxStorage
     }
 
     /// <summary>
+    /// NativeAOT-compatible constructor for transaction-aware operations with explicit message type resolver.
+    /// </summary>
+    public SqlServerOutboxStorage(
+        SqlConnection connection,
+        SqlTransaction? transaction,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver)
+    {
+        _sharedConnection = connection ?? throw new ArgumentNullException(nameof(connection));
+        _sharedTransaction = transaction;
+        _options = new SqlServerStorageOptions { ConnectionString = connection.ConnectionString };
+        _tableName = _options.GetFullTableName(_options.OutboxTableName);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
+        _jsonOptions = new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+            WriteIndented = false
+        };
+    }
+
+    /// <summary>
     /// Constructor with connection string for transaction-aware operations
     /// </summary>
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver for NativeAOT.")]
+#endif
     public SqlServerOutboxStorage(
         string connectionString,
         TimeProvider timeProvider,

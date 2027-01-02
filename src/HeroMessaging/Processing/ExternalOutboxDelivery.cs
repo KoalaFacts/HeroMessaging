@@ -1,4 +1,7 @@
 using System.Collections.Concurrent;
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using HeroMessaging.Abstractions;
@@ -27,7 +30,9 @@ internal sealed class ExternalOutboxDelivery(
     IConfirmedQueueTransport transport,
     IMessageSerializer messageSerializer,
     TimeProvider timeProvider,
-    ILogger logger)
+    ILogger logger,
+    IMessageSerializationDispatcher? serializationDispatcher = null,
+    Func<Type, Func<IMessageSerializer, IMessage, CancellationToken, ValueTask<byte[]>>>? dynamicSerializerFactory = null)
 {
     private static readonly TimeSpan LeaseDuration = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan LeaseRenewalInterval = TimeSpan.FromSeconds(20);
@@ -131,17 +136,23 @@ internal sealed class ExternalOutboxDelivery(
         }
     }
 
-    private ValueTask<byte[]> SerializeConcreteAsync(IMessage message, CancellationToken cancellationToken)
+    internal ValueTask<byte[]> SerializeConcreteAsync(IMessage message, CancellationToken cancellationToken)
     {
-#if NETCOREAPP3_0_OR_GREATER
-        if (RuntimeFeature.IsDynamicCodeSupported)
+        if (serializationDispatcher is not null &&
+            serializationDispatcher.TrySerializeAsync(messageSerializer, message, cancellationToken, out var dispatched))
         {
-            return ExternalOutboxSerializerInvokerCache.Get(message.GetType())(messageSerializer, message, cancellationToken);
+            return dispatched;
+        }
+
+#if NETCOREAPP3_0_OR_GREATER
+        if (dynamicSerializerFactory is not null && RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return dynamicSerializerFactory(message.GetType())(messageSerializer, message, cancellationToken);
         }
 
         return messageSerializer.SerializeAsync(message, cancellationToken);
 #else
-        return ExternalOutboxSerializerInvokerCache.Get(message.GetType())(messageSerializer, message, cancellationToken);
+        return dynamicSerializerFactory!(message.GetType())(messageSerializer, message, cancellationToken);
 #endif
     }
 
@@ -179,6 +190,10 @@ internal static class ExternalOutboxSerializerInvokerCache
         .GetMethod(nameof(CreateInvoker), BindingFlags.NonPublic | BindingFlags.Static)
         ?? throw new InvalidOperationException($"Missing {nameof(CreateInvoker)}.");
 
+#if NET8_0_OR_GREATER
+    [RequiresDynamicCode("Dynamic serializer dispatch uses MakeGenericMethod. Register IMessageSerializationDispatcher via AddGeneratedSerializationDispatcher() or use OutboxProcessor.CreateAot(...) for NativeAOT.")]
+    [RequiresUnreferencedCode("Dynamic serializer dispatch uses MakeGenericMethod. Register IMessageSerializationDispatcher via AddGeneratedSerializationDispatcher() or use OutboxProcessor.CreateAot(...) for NativeAOT.")]
+#endif
     public static Func<IMessageSerializer, IMessage, CancellationToken, ValueTask<byte[]>> Get(Type messageType) =>
         Invokers.GetOrAdd(messageType, static type =>
             (Func<IMessageSerializer, IMessage, CancellationToken, ValueTask<byte[]>>)(

@@ -21,7 +21,7 @@ internal static class CommandScenarios
             new ProbeCommandHandler((_, _) => { executed++; return Task.CompletedTask; }),
             new ProbeResponseCommandHandler((cmd, _) => Task.FromResult(cmd.Value))))
         {
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             await processor.SendAsync(new ProbeCommand("run")).WaitAsync(TimeSpan.FromSeconds(5));
             Require(executed == 1, "void command executed");
             Require(await processor.SendAsync(new ProbeResponseCommand("answer")).WaitAsync(TimeSpan.FromSeconds(5)) == "answer", "response command result");
@@ -45,7 +45,7 @@ internal static class CommandScenarios
                     if (asynchronous) return Task.FromException<string>(failure);
                     throw failure;
                 }));
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             var observed = await Capture(processor.SendAsync(new ProbeCommand("fail")));
             Require(ReferenceEquals(failure, observed), "void command exception object identity");
             Require(processor.GetMetrics().FailedCount == 1 && processor.GetMetrics().ProcessedCount == 0, "void failure metrics");
@@ -78,7 +78,7 @@ internal static class CommandScenarios
                     token.ThrowIfCancellationRequested();
                     return Task.FromResult("unreachable");
                 }));
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             var task = processor.SendAsync(new ProbeCommand("cancel"), cancellation.Token);
             var observed = await Capture(task);
             Require(observed is OperationCanceledException canceled && canceled.CancellationToken == cancellation.Token, "caller cancellation token identity");
@@ -94,7 +94,7 @@ internal static class CommandScenarios
             new ProbeCommandHandler((_, _) => throw wrapper),
             new ProbeResponseCommandHandler((_, _) => throw wrapper)))
         {
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             var observed = await Capture(processor.SendAsync(new ProbeCommand("wrapper")));
             Require(ReferenceEquals(wrapper, observed) && ReferenceEquals(observed.InnerException, inner), "handler-owned wrapper identity");
             Require(processor.GetMetrics().FailedCount == 1, "wrapper failure counted once");
@@ -105,7 +105,7 @@ internal static class CommandScenarios
             new ProbeCommandHandler((_, _) => Task.CompletedTask),
             new ProbeResponseCommandHandler((cmd, _) => Task.FromResult(cmd.Value))))
         {
-            var processor = new CommandProcessor(provider);
+            var processor = CommandProcessor.CreateAot(provider);
             await processor.DisposeAsync();
             Require(!processor.IsRunning && await Capture(processor.SendAsync(new ProbeCommand("disposed"))) is ObjectDisposedException, "disposed processor rejects void command");
             Require(await Capture(processor.SendAsync(new ProbeResponseCommand("disposed"))) is ObjectDisposedException, "disposed processor rejects response command");
@@ -116,7 +116,7 @@ internal static class CommandScenarios
             static (_, _) => Task.CompletedTask,
             static (cmd, _) => Task.FromResult(cmd.Value)).BuildServiceProvider())
         {
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             Require(await processor.SendAsync(new ValueCommand()) == 99, "value response");
             Require(await processor.SendAsync(new OtherResponseCommand()) == "other" &&
                 await processor.SendAsync(new ProbeResponseCommand("first")) == "first", "command types with shared response stay distinct");
@@ -129,7 +129,7 @@ internal static class CommandScenarios
                 new ProbeResponseCommandHandler(static (_, _) => Task.FromResult("override"), overrideState))
             .BuildServiceProvider())
         {
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             Require(await processor.SendAsync(new ProbeResponseCommand("input")) == "override", "last handler registration wins");
         }
 
@@ -145,7 +145,7 @@ internal static class CommandScenarios
         {
             await using (var scope = provider.CreateAsyncScope())
             {
-                await using var processor = new CommandProcessor(scope.ServiceProvider);
+                await using var processor = CommandProcessor.CreateAot(scope.ServiceProvider);
                 Require(await processor.SendAsync(new ProbeResponseCommand("one")) == "one" &&
                     await processor.SendAsync(new ProbeResponseCommand("two")) == "two", "scoped handler results");
                 Require(scopeState.Constructions == 1 && scopeState.Disposals == 0, "scope owns shared handler lifetime");
@@ -160,7 +160,7 @@ internal static class CommandScenarios
         missing.RemoveAll<ICommandHandler<ProbeResponseCommand, string>>();
         using (var provider = missing.BuildServiceProvider())
         {
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             var error = await Capture(processor.SendAsync(new ProbeCommand("missing")));
             Require(error is InvalidOperationException && error.Message == "No handler found for command type ProbeCommand", "missing void handler error contract");
             var responseError = await Capture(processor.SendAsync(new ProbeResponseCommand("missing")));
@@ -177,7 +177,7 @@ internal static class CommandScenarios
             static (_, _) => Task.FromResult("unused"),
             new CommandState { ConstructorFailure = constructorFailure }).BuildServiceProvider())
         {
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             Require(ReferenceEquals(await Capture(processor.SendAsync(new ProbeCommand("input"), preCanceled.Token)), constructorFailure), "void constructor failure precedes cancellation");
             Require(ReferenceEquals(await Capture(processor.SendAsync(new ProbeResponseCommand("input"), preCanceled.Token)), constructorFailure), "response constructor failure precedes cancellation");
         }
@@ -187,7 +187,7 @@ internal static class CommandScenarios
             static (_, _) => Task.FromResult("unused"),
             voidCanceledState).BuildServiceProvider())
         {
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             var execution = processor.SendAsync(new ProbeCommand("input"), preCanceled.Token);
             Require(await Capture(execution) is OperationCanceledException error && error.CancellationToken == preCanceled.Token && execution.IsCanceled,
                 "pre-canceled void request identity");
@@ -199,7 +199,7 @@ internal static class CommandScenarios
             static (_, _) => throw new InvalidOperationException("canceled handler invoked"),
             canceledState).BuildServiceProvider())
         {
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             var execution = processor.SendAsync(new ProbeResponseCommand("input"), preCanceled.Token);
             Require(await Capture(execution) is OperationCanceledException error && error.CancellationToken == preCanceled.Token && execution.IsCanceled,
                 "pre-canceled request identity");
@@ -211,7 +211,7 @@ internal static class CommandScenarios
             static (_, _) => Task.CompletedTask,
             static (cmd, _) => Task.FromResult(cmd.Value)).BuildServiceProvider())
         {
-            await using var processor = new CommandProcessor(new PlainProvider(provider));
+            await using var processor = CommandProcessor.CreateAot(new PlainProvider(provider));
             if (RuntimeFeature.IsDynamicCodeSupported)
             {
                 Require(await processor.SendAsync(new ProbeResponseCommand("plain")) == "plain", "custom non-keyed JIT provider");
@@ -236,7 +236,7 @@ internal static class CommandScenarios
             .AddSingleton<IIdempotencyPolicy>(new DefaultIdempotencyPolicy())
             .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }))
         {
-            await using var processor = new CommandProcessor(provider);
+            await using var processor = CommandProcessor.CreateAot(provider);
             var voidCmd = new ProbeCommand("idem-void");
             await processor.SendAsync(voidCmd).WaitAsync(TimeSpan.FromSeconds(5));
             await processor.SendAsync(voidCmd).WaitAsync(TimeSpan.FromSeconds(5));
@@ -260,14 +260,14 @@ internal static class CommandScenarios
             (cmd, _) => Task.FromResult("typed:" + cmd.Value))
             .BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true }))
         {
-            await using var processor = new CommandProcessor(new PlainProvider(provider));
+            await using var processor = CommandProcessor.CreateAot(new PlainProvider(provider));
             await processor.SendCommandAsync(new ProbeCommand("typed-void")).WaitAsync(TimeSpan.FromSeconds(5));
             Require(typedVoidCalls == 1, "typed void command executed on plain provider");
             Require(await processor.SendCommandAsync<ProbeResponseCommand, string>(new ProbeResponseCommand("ok")).WaitAsync(TimeSpan.FromSeconds(5)) == "typed:ok",
                 "typed response command executed on plain provider");
 
-            await using var queryProcessor = new QueryProcessor(provider);
-            await using var eventBus = new EventBus(provider);
+            await using var queryProcessor = QueryProcessor.CreateAot(provider);
+            await using var eventBus = EventBus.CreateAot(provider);
             HeroMessaging.Abstractions.ICommandSender sender = new HeroMessaging.HeroMessagingService(processor, queryProcessor, eventBus, TimeProvider.System);
             await sender.DispatchAsync(new ProbeCommand("gen-void")).WaitAsync(TimeSpan.FromSeconds(5));
             Require(typedVoidCalls == 2, "generated DispatchAsync void command executed on plain provider");

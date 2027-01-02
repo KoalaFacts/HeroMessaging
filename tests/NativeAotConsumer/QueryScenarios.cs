@@ -14,7 +14,7 @@ internal static class QueryScenarios
     {
         using (var provider = Provider(new ProbeHandler((query, _) => Task.FromResult(query.Value))))
         {
-            await using var processor = new QueryProcessor(provider);
+            await using var processor = QueryProcessor.CreateAot(provider);
             Require(await processor.SendAsync(new ProbeQuery("answer")).WaitAsync(TimeSpan.FromSeconds(5)) == "answer", "query result");
             Require(processor.GetMetrics().ProcessedCount == 1 && processor.GetMetrics().FailedCount == 0, "success metrics");
         }
@@ -29,7 +29,7 @@ internal static class QueryScenarios
                 if (asynchronous) return Task.FromException<string>(failure);
                 throw failure;
             }));
-            await using var processor = new QueryProcessor(provider);
+            await using var processor = QueryProcessor.CreateAot(provider);
             var observed = await Capture(processor.SendAsync(new ProbeQuery("fail")));
             Require(ReferenceEquals(failure, observed), "handler exception object identity");
             Require(processor.GetMetrics().FailedCount == 1 && processor.GetMetrics().ProcessedCount == 0, "failure metrics");
@@ -49,7 +49,7 @@ internal static class QueryScenarios
                 token.ThrowIfCancellationRequested();
                 return Task.FromResult("unreachable");
             }));
-            await using var processor = new QueryProcessor(provider);
+            await using var processor = QueryProcessor.CreateAot(provider);
             var task = processor.SendAsync(new ProbeQuery("cancel"), cancellation.Token);
             var observed = await Capture(task);
             Require(observed is OperationCanceledException canceled && canceled.CancellationToken == cancellation.Token, "caller cancellation token identity");
@@ -62,7 +62,7 @@ internal static class QueryScenarios
         var wrapper = new TargetInvocationException("handler-owned wrapper", inner);
         using (var provider = Provider(new ProbeHandler((_, _) => throw wrapper)))
         {
-            await using var processor = new QueryProcessor(provider);
+            await using var processor = QueryProcessor.CreateAot(provider);
             var observed = await Capture(processor.SendAsync(new ProbeQuery("wrapper")));
             Require(ReferenceEquals(wrapper, observed) && ReferenceEquals(observed.InnerException, inner), "handler-owned wrapper identity");
             Require(processor.GetMetrics().FailedCount == 1, "wrapper failure counted once");
@@ -70,13 +70,13 @@ internal static class QueryScenarios
 
         using (var provider = Provider(new ProbeHandler((query, _) => Task.FromResult(query.Value))))
         {
-            var processor = new QueryProcessor(provider);
+            var processor = QueryProcessor.CreateAot(provider);
             await processor.DisposeAsync();
             Require(!processor.IsRunning && await Capture(processor.SendAsync(new ProbeQuery("disposed"))) is ObjectDisposedException, "disposed processor rejects query");
         }
         using (var provider = Services(static (query, _) => Task.FromResult(query.Value)).BuildServiceProvider())
         {
-            await using var processor = new QueryProcessor(provider);
+            await using var processor = QueryProcessor.CreateAot(provider);
             Require(await processor.SendAsync(new ValueQuery()) == 42, "value response");
             Require(await processor.SendAsync(new OtherQuery()) == "other" &&
                 await processor.SendAsync(new ProbeQuery("first")) == "first", "query types with shared response stay distinct");
@@ -87,7 +87,7 @@ internal static class QueryScenarios
             .AddSingleton<IQueryHandler<ProbeQuery, string>>(new ProbeHandler(static (_, _) => Task.FromResult("override"), overrideState))
             .BuildServiceProvider())
         {
-            await using var processor = new QueryProcessor(provider);
+            await using var processor = QueryProcessor.CreateAot(provider);
             Require(await processor.SendAsync(new ProbeQuery("input")) == "override", "last handler registration wins");
         }
 
@@ -99,7 +99,7 @@ internal static class QueryScenarios
         {
             await using (var scope = provider.CreateAsyncScope())
             {
-                await using var processor = new QueryProcessor(scope.ServiceProvider);
+                await using var processor = QueryProcessor.CreateAot(scope.ServiceProvider);
                 Require(await processor.SendAsync(new ProbeQuery("one")) == "one" &&
                     await processor.SendAsync(new ProbeQuery("two")) == "two", "scoped handler results");
                 Require(scopeState.Constructions == 1 && scopeState.Disposals == 0, "scope owns shared handler lifetime");
@@ -112,7 +112,7 @@ internal static class QueryScenarios
         missing.RemoveAll<IQueryHandler<ProbeQuery, string>>();
         using (var provider = missing.BuildServiceProvider())
         {
-            await using var processor = new QueryProcessor(provider);
+            await using var processor = QueryProcessor.CreateAot(provider);
             var error = await Capture(processor.SendAsync(new ProbeQuery("missing")));
             Require(error is InvalidOperationException && error.Message == "No handler found for query type ProbeQuery", "missing handler error contract");
             Require(processor.GetMetrics().FailedCount == 0, "resolution errors precede processing metrics");
@@ -123,13 +123,13 @@ internal static class QueryScenarios
         var constructorFailure = new InvalidOperationException("constructor failure");
         using (var provider = Services(static (_, _) => Task.FromResult("unused"), new QueryState { ConstructorFailure = constructorFailure }).BuildServiceProvider())
         {
-            await using var processor = new QueryProcessor(provider);
+            await using var processor = QueryProcessor.CreateAot(provider);
             Require(ReferenceEquals(await Capture(processor.SendAsync(new ProbeQuery("input"), preCanceled.Token)), constructorFailure), "constructor failure precedes cancellation");
         }
         var canceledState = new QueryState();
         using (var provider = Services(static (_, _) => throw new InvalidOperationException("canceled handler invoked"), canceledState).BuildServiceProvider())
         {
-            await using var processor = new QueryProcessor(provider);
+            await using var processor = QueryProcessor.CreateAot(provider);
             var execution = processor.SendAsync(new ProbeQuery("input"), preCanceled.Token);
             Require(await Capture(execution) is OperationCanceledException error && error.CancellationToken == preCanceled.Token && execution.IsCanceled,
                 "pre-canceled request identity");
@@ -138,7 +138,7 @@ internal static class QueryScenarios
 
         using (var provider = Services(static (query, _) => Task.FromResult(query.Value)).BuildServiceProvider())
         {
-            await using var processor = new QueryProcessor(new PlainProvider(provider));
+            await using var processor = QueryProcessor.CreateAot(new PlainProvider(provider));
             if (RuntimeFeature.IsDynamicCodeSupported)
                 Require(await processor.SendAsync(new ProbeQuery("plain")) == "plain", "custom non-keyed JIT provider");
             else
@@ -148,8 +148,8 @@ internal static class QueryScenarios
             // 16. Monomorphic typed SendQueryAsync & generated DispatchAsync work on NativeAOT even with plain provider!
             Require(await processor.SendQueryAsync<ProbeQuery, string>(new ProbeQuery("typed")).WaitAsync(TimeSpan.FromSeconds(5)) == "typed",
                 "typed query executed on plain provider");
-            await using var commandProcessor = new CommandProcessor(provider);
-            await using var eventBus = new EventBus(provider);
+            await using var commandProcessor = CommandProcessor.CreateAot(provider);
+            await using var eventBus = EventBus.CreateAot(provider);
             HeroMessaging.Abstractions.IQuerySender sender = new HeroMessaging.HeroMessagingService(commandProcessor, processor, eventBus, TimeProvider.System);
             Require(await sender.DispatchAsync(new ProbeQuery("gen")).WaitAsync(TimeSpan.FromSeconds(5)) == "gen",
                 "generated DispatchAsync query executed on plain provider");

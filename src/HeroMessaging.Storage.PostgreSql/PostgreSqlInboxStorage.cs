@@ -1,3 +1,6 @@
+#if NET8_0_OR_GREATER
+using System.Diagnostics.CodeAnalysis;
+#endif
 using System.Text.Json;
 using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Messages;
@@ -27,6 +30,9 @@ public class PostgreSqlInboxStorage : IInboxStorage, IInboxClaimStorage
     /// Initializes a new instance of the <see cref="PostgreSqlInboxStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     public PostgreSqlInboxStorage(
         PostgreSqlStorageOptions options,
         TimeProvider timeProvider,
@@ -38,6 +44,9 @@ public class PostgreSqlInboxStorage : IInboxStorage, IInboxClaimStorage
     {
     }
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver (for example via options.MessageTypeResolver or AddGeneratedMessageTypeResolver()) for NativeAOT.")]
+#endif
     internal PostgreSqlInboxStorage(
         PostgreSqlStorageOptions options,
         TimeProvider timeProvider,
@@ -58,10 +67,39 @@ public class PostgreSqlInboxStorage : IInboxStorage, IInboxClaimStorage
         _jsonOptionsProvider = jsonOptionsProvider ?? new DefaultJsonOptionsProvider();
         _schemaInitializer = schemaInitializer ?? new PostgreSqlSchemaInitializer(_connectionProvider);
     }
+
+    internal static PostgreSqlInboxStorage CreateAot(
+        PostgreSqlStorageOptions options,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver) =>
+        new(options, timeProvider, jsonSerializer, typeResolver, connectionProvider: null, schemaInitializer: null, jsonOptionsProvider: null);
+
+    private PostgreSqlInboxStorage(
+        PostgreSqlStorageOptions options,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver,
+        IDbConnectionProvider<NpgsqlConnection, NpgsqlTransaction>? connectionProvider,
+        IDbSchemaInitializer? schemaInitializer,
+        IJsonOptionsProvider? jsonOptionsProvider)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
+        _tableName = _options.GetFullTableName(_options.InboxTableName);
+        _connectionProvider = connectionProvider ?? new PostgreSqlConnectionProvider(options.ConnectionString ?? throw new ArgumentNullException(nameof(options), "ConnectionString cannot be null"));
+        _jsonOptionsProvider = jsonOptionsProvider ?? new DefaultJsonOptionsProvider();
+        _schemaInitializer = schemaInitializer ?? new PostgreSqlSchemaInitializer(_connectionProvider);
+    }
     /// <summary>
     /// Initializes a new instance of the <see cref="PostgreSqlInboxStorage"/> class.
     /// </summary>
 
+#if NET8_0_OR_GREATER
+    [RequiresUnreferencedCode("Supply an explicit IMessageTypeResolver for NativeAOT.")]
+#endif
     public PostgreSqlInboxStorage(
         NpgsqlConnection connection,
         NpgsqlTransaction? transaction,
@@ -76,6 +114,27 @@ public class PostgreSqlInboxStorage : IInboxStorage, IInboxClaimStorage
         _jsonOptionsProvider = jsonOptionsProvider ?? new DefaultJsonOptionsProvider();
 
         // Use default options when using shared connection
+        _options = new PostgreSqlStorageOptions { ConnectionString = connection.ConnectionString };
+        _tableName = _options.GetFullTableName(_options.InboxTableName);
+        _schemaInitializer = new PostgreSqlSchemaInitializer(_connectionProvider);
+    }
+
+    /// <summary>
+    /// Initializes a NativeAOT-compatible <see cref="PostgreSqlInboxStorage"/> with an explicit message type resolver.
+    /// </summary>
+    public PostgreSqlInboxStorage(
+        NpgsqlConnection connection,
+        NpgsqlTransaction? transaction,
+        TimeProvider timeProvider,
+        IJsonSerializer jsonSerializer,
+        IMessageTypeResolver typeResolver,
+        IJsonOptionsProvider? jsonOptionsProvider = null)
+    {
+        _connectionProvider = new PostgreSqlConnectionProvider(connection, transaction);
+        _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _jsonSerializer = jsonSerializer ?? throw new ArgumentNullException(nameof(jsonSerializer));
+        _typeResolver = typeResolver ?? throw new ArgumentNullException(nameof(typeResolver));
+        _jsonOptionsProvider = jsonOptionsProvider ?? new DefaultJsonOptionsProvider();
         _options = new PostgreSqlStorageOptions { ConnectionString = connection.ConnectionString };
         _tableName = _options.GetFullTableName(_options.InboxTableName);
         _schemaInitializer = new PostgreSqlSchemaInitializer(_connectionProvider);
