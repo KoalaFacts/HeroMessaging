@@ -24,6 +24,7 @@ public static class ExtensionsToIHeroMessagingBuilder
 #endif
     public static IHeroMessagingBuilder AddPluginsFromDiscovery(this IHeroMessagingBuilder builder)
     {
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
         var services = builder.Build();
 
         // Register plugin infrastructure
@@ -44,8 +45,9 @@ public static class ExtensionsToIHeroMessagingBuilder
         this IHeroMessagingBuilder builder,
         Action<IStorageBuilder> configure)
     {
-        var services = builder.Build();
-        var storageBuilder = new StorageBuilder(services);
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        var storageBuilder = new StorageBuilder(builder.Build());
         configure(storageBuilder);
         return builder;
     }
@@ -57,8 +59,9 @@ public static class ExtensionsToIHeroMessagingBuilder
         this IHeroMessagingBuilder builder,
         Action<ISerializationBuilder> configure)
     {
-        var services = builder.Build();
-        var serializationBuilder = new SerializationBuilder(services);
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        var serializationBuilder = new SerializationBuilder(builder.Build());
         configure(serializationBuilder);
         return builder;
     }
@@ -70,108 +73,10 @@ public static class ExtensionsToIHeroMessagingBuilder
         this IHeroMessagingBuilder builder,
         Action<IObservabilityBuilder> configure)
     {
-        var services = builder.Build();
-        var observabilityBuilder = new ObservabilityBuilder(services);
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
+        if (configure is null) throw new ArgumentNullException(nameof(configure));
+        var observabilityBuilder = new ObservabilityBuilder(builder.Build());
         configure(observabilityBuilder);
         return builder;
-    }
-
-    // Storage Extensions for manual configuration
-
-    /// <summary>
-    /// Use SQL Server storage
-    /// </summary>
-    public static IHeroMessagingBuilder UseSqlServerStorage(
-        this IHeroMessagingBuilder builder,
-        string connectionString,
-        Action<StorageOptions>? configure = null)
-    {
-        return builder.ConfigureStorage(storage =>
-        {
-            storage.UseSqlServer(connectionString, configure);
-        });
-    }
-
-    /// <summary>
-    /// Use PostgreSQL storage
-    /// </summary>
-    public static IHeroMessagingBuilder UsePostgreSqlStorage(
-        this IHeroMessagingBuilder builder,
-        string connectionString,
-        Action<StorageOptions>? configure = null)
-    {
-        return builder.ConfigureStorage(storage =>
-        {
-            storage.UsePostgreSql(connectionString, configure);
-        });
-    }
-
-    // Serialization Extensions for manual configuration
-
-    /// <summary>
-    /// Use JSON serialization
-    /// </summary>
-    public static IHeroMessagingBuilder UseJsonSerialization(
-        this IHeroMessagingBuilder builder,
-        Action<JsonSerializationOptions>? configure = null)
-    {
-        return builder.ConfigureSerialization(serialization =>
-        {
-            serialization.UseJson(configure);
-        });
-    }
-
-    /// <summary>
-    /// Use Protobuf serialization
-    /// </summary>
-    public static IHeroMessagingBuilder UseProtobufSerialization(
-        this IHeroMessagingBuilder builder,
-        Action<ProtobufSerializationOptions>? configure = null)
-    {
-        return builder.ConfigureSerialization(serialization =>
-        {
-            serialization.UseProtobuf(configure);
-        });
-    }
-
-    /// <summary>
-    /// Use MessagePack serialization
-    /// </summary>
-    public static IHeroMessagingBuilder UseMessagePackSerialization(
-        this IHeroMessagingBuilder builder,
-        Action<MessagePackSerializationOptions>? configure = null)
-    {
-        return builder.ConfigureSerialization(serialization =>
-        {
-            serialization.UseMessagePack(configure);
-        });
-    }
-
-    // Observability Extensions for manual configuration
-
-    /// <summary>
-    /// Add health checks
-    /// </summary>
-    public static IHeroMessagingBuilder AddHealthChecks(
-        this IHeroMessagingBuilder builder,
-        Action<object>? configure = null)
-    {
-        return builder.ConfigureObservability(observability =>
-        {
-            observability.AddHealthChecks(configure);
-        });
-    }
-
-    /// <summary>
-    /// Add OpenTelemetry
-    /// </summary>
-    public static IHeroMessagingBuilder AddOpenTelemetry(
-        this IHeroMessagingBuilder builder,
-        Action<OpenTelemetryOptions>? configure = null)
-    {
-        return builder.ConfigureObservability(observability =>
-        {
-            observability.AddOpenTelemetry(configure);
-        });
     }
 }

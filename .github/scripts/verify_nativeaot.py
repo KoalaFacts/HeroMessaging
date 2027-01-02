@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from prepare_release import read_packages
 
 
-PACKAGE_IDS = {"HeroMessaging", "HeroMessaging.Abstractions", "HeroMessaging.RingBuffer", "HeroMessaging.SourceGenerators"}
+PACKAGE_IDS = {"HeroMessaging", "HeroMessaging.Abstractions", "HeroMessaging.SourceGenerators"}
 
 
 def sha256(path):
@@ -44,7 +44,7 @@ def verify_packages(directory, version, commit):
     for package in packages:
         if package["version"] != version:
             raise ValueError("Consumer package version mismatch")
-        expected = {name: version for name in ("HeroMessaging.Abstractions", "HeroMessaging.RingBuffer")} if package["id"] == "HeroMessaging" else {}
+        expected = {"HeroMessaging.Abstractions": version} if package["id"] == "HeroMessaging" else {}
         if expected and not package["dependencies"]:
             raise ValueError("Missing internal dependency groups")
         for group in package["dependencies"].values():

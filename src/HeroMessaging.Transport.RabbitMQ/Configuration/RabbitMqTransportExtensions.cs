@@ -1,4 +1,5 @@
 using HeroMessaging.Abstractions.Configuration;
+using HeroMessaging.Abstractions.Observability;
 using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Transport.RabbitMQ;
 using Microsoft.Extensions.DependencyInjection;
@@ -35,7 +36,8 @@ public static class ExtensionsToIHeroMessagingBuilderForRabbitMQ
         {
             var loggerFactory = sp.GetRequiredService<ILoggerFactory>();
             var timeProvider = sp.GetRequiredService<TimeProvider>();
-            return new RabbitMqTransport(options, loggerFactory, timeProvider);
+            var instrumentation = sp.GetService<ITransportInstrumentation>();
+            return new RabbitMqTransport(options, loggerFactory, timeProvider, instrumentation);
         });
 
         return builder;

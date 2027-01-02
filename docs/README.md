@@ -11,7 +11,7 @@ Every Markdown document in the repository is listed here once. Start with the [m
 - [State machine builder API](builder-api-guide.md) — saga state-machine builder extensions.
 - [OpenTelemetry integration](opentelemetry-integration.md) — tracing and metrics setup.
 - [Idempotency](../src/HeroMessaging/Idempotency/README.md) — idempotency framework usage and storage.
-- [Source generators](../src/HeroMessaging.SourceGenerators/README.md) — generator package overview and compatibility limits; extended [usage](../src/HeroMessaging.SourceGenerators/USAGE.md) and [examples](../src/HeroMessaging.SourceGenerators/Examples/README.md) (2025 material; see the package README for what the runtime supports).
+- [Source generators](../src/HeroMessaging.SourceGenerators/README.md) — supported NativeAOT-compatible incremental generators (`HandlerRegistrationGenerator` and `AotMetadataGenerator`).
 - [Competitive benchmarks](../benchmarks/HeroMessaging.CompetitiveBenchmarks/README.md) — in-process comparison with MassTransit.
 - Security policy — supported versions, vulnerability reporting, secure-use guidance and repository security: [.github/SECURITY.md](../.github/SECURITY.md).
 

@@ -1,6 +1,7 @@
 using HeroMessaging.Abstractions.Observability;
 using HeroMessaging.Abstractions.Transport;
 using HeroMessaging.Transport.InMemory;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Moq;
 using Xunit;
@@ -728,6 +729,41 @@ public class InMemoryTransportTests
         Assert.Equal(healthBefore.ActiveConsumers - 1, healthAfter.ActiveConsumers);
 
         await transport.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AddInMemoryTransport_InjectsRegisteredTransportInstrumentation(bool namedOverload)
+    {
+        // Arrange
+        var instrumentationMock = new Mock<ITransportInstrumentation>();
+        var services = new ServiceCollection();
+        services.AddSingleton<TimeProvider>(_timeProvider);
+        services.AddSingleton(instrumentationMock.Object);
+        if (namedOverload)
+        {
+            services.AddInMemoryTransport("named-instrumented");
+        }
+        else
+        {
+            services.AddInMemoryTransport();
+        }
+
+        await using var provider = services.BuildServiceProvider();
+        var transport = provider.GetRequiredService<IMessageTransport>();
+        await transport.ConnectAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+        // Act
+        await transport.SendAsync(
+            TransportAddress.Queue("instrumented-queue"),
+            CreateTestEnvelope(),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        // Assert
+        instrumentationMock.Verify(
+            i => i.RecordSendDuration(It.IsAny<string>(), It.Is<string>(s => s == "instrumented-queue"), It.IsAny<string>(), It.IsAny<double>()),
+            Times.Once);
     }
 
     private static TransportEnvelope CreateTestEnvelope(string messageType = "TestMessage")

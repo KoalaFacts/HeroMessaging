@@ -285,6 +285,27 @@ public class OpenTelemetryIntegrationTests : IDisposable
             m => m.InstrumentName == "heromessaging_message_processing_duration_ms");
     }
 
+    [Fact]
+    [Trait("Category", "Integration")]
+    public async Task EventBus_WithAddOpenTelemetryInstrumentation_EmitsProcessActivity()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddTransient<HeroMessaging.Abstractions.Handlers.IEventHandler<TestEvent>, TestEventHandler>();
+        services.AddHeroMessaging(builder =>
+        {
+            builder.WithEventBus();
+            builder.AddOpenTelemetryInstrumentation();
+        });
+
+        await using var provider = services.BuildServiceProvider();
+        var eventBus = provider.GetRequiredService<HeroMessaging.Abstractions.Events.IEventBus>();
+        var receipt = await eventBus.PublishAndWaitAsync(new TestEvent { MessageId = Guid.NewGuid() }, TestContext.Current.CancellationToken);
+
+        Assert.True(receipt.Success);
+        Assert.Contains(_exportedActivities, activity => activity.OperationName == "HeroMessaging.Process");
+    }
+
     public void Dispose()
     {
         _activityListener?.Dispose();
@@ -329,6 +350,20 @@ public class OpenTelemetryIntegrationTests : IDisposable
         public void RecordValue(string name, double value) { }
     }
 
+    private sealed class TestEvent : HeroMessaging.Abstractions.Events.IEvent
+    {
+        public Guid MessageId { get; set; }
+        public DateTimeOffset Timestamp { get; set; } = DateTimeOffset.UtcNow;
+        public string? CorrelationId { get; set; }
+        public string? CausationId { get; set; }
+        public Dictionary<string, object>? Metadata { get; set; }
+    }
+
+    private sealed class TestEventHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<TestEvent>
+    {
+        public Task HandleAsync(TestEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
     private class TestHeroMessagingBuilder : IHeroMessagingBuilder
     {
         public TestHeroMessagingBuilder(IServiceCollection services)
@@ -355,11 +390,6 @@ public class OpenTelemetryIntegrationTests : IDisposable
         public IHeroMessagingBuilder AddPlugin<TPlugin>() where TPlugin : class, HeroMessaging.Abstractions.Plugins.IMessagingPlugin => this;
         public IHeroMessagingBuilder AddPlugin(HeroMessaging.Abstractions.Plugins.IMessagingPlugin plugin) => this;
         public IHeroMessagingBuilder AddPlugin<TPlugin>(Action<TPlugin> configure) where TPlugin : class, HeroMessaging.Abstractions.Plugins.IMessagingPlugin => this;
-        public IHeroMessagingBuilder DiscoverPlugins() => this;
-        public IHeroMessagingBuilder DiscoverPlugins(string directory) => this;
-        public IHeroMessagingBuilder DiscoverPlugins(System.Reflection.Assembly assembly) => this;
         public IHeroMessagingBuilder Development() => this;
-        public IHeroMessagingBuilder Production(string connectionString) => this;
-        public IHeroMessagingBuilder Microservice(string connectionString) => this;
     }
 }

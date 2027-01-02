@@ -1,6 +1,7 @@
 using HeroMessaging.Abstractions.Metrics;
 using HeroMessaging.Processing.Decorators;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 
 namespace HeroMessaging.Processing;
@@ -100,13 +101,22 @@ public static class ExtensionsToIServiceCollectionForPipeline
     public static IServiceCollection AddMessageProcessingPipeline(this IServiceCollection services)
     {
         if (services == null) throw new ArgumentNullException(nameof(services));
-        // Register default services for pipelines
-        services.AddSingleton<IMetricsCollector, InMemoryMetricsCollector>();
 
         // Register pipeline builder as factory
-        services.AddTransient(provider =>
+        services.TryAddTransient(provider =>
             new MessageProcessingPipelineBuilder(provider));
 
+        return services;
+    }
+
+    /// <summary>
+    /// Registers the opt-in <see cref="InMemoryMetricsCollector"/> as the <see cref="IMetricsCollector"/> singleton.
+    /// Note that registering an <see cref="IMetricsCollector"/> disables <see cref="EventBus"/> pipeline caching.
+    /// </summary>
+    public static IServiceCollection AddInMemoryMetrics(this IServiceCollection services)
+    {
+        if (services == null) throw new ArgumentNullException(nameof(services));
+        services.TryAddSingleton<IMetricsCollector, InMemoryMetricsCollector>();
         return services;
     }
     /// <summary>

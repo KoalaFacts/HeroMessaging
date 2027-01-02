@@ -71,7 +71,8 @@ assembly scanning AOT-safe.
 
 EventBus dynamic routing, full messaging pipelines/receipts, other generators,
 RingBuffer algorithms, databases, external services and performance are outside
-this check. RingBuffer is installed as a transitive package, not exercised.
+this check. RingBuffer is an optional standalone package and is not installed by
+this consumer.
 No assembly-wide AOT compatibility claim is added.
 
 CI runs this check in the existing Ubuntu/net10 unit lane and retains evidence

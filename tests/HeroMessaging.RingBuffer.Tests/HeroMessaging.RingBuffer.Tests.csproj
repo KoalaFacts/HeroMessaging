@@ -16,7 +16,6 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\..\src\HeroMessaging.RingBuffer\HeroMessaging.RingBuffer.csproj" />
-		<ProjectReference Include="..\..\src\HeroMessaging\HeroMessaging.csproj" />
 	</ItemGroup>
 
 </Project>

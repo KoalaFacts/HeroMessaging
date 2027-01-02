@@ -24,6 +24,7 @@ public static class ExtensionsToIHeroMessagingBuilderForSagas
         this IHeroMessagingBuilder builder,
         Action<ISagaBuilder>? configure = null)
     {
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
         var services = builder.Build();
         var sagaBuilder = new SagaBuilder(services);
 
@@ -44,6 +45,7 @@ public static class ExtensionsToIHeroMessagingBuilderForSagas
         Func<StateMachineDefinition<TSaga>> stateMachineFactory)
         where TSaga : class, ISaga, new()
     {
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
         var services = builder.Build();
 
         // Register TimeProvider.System if not already registered
@@ -87,6 +89,7 @@ public static class ExtensionsToIHeroMessagingBuilderForSagas
         this IHeroMessagingBuilder builder)
         where TSaga : class, ISaga
     {
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
         var services = builder.Build();
         // Register TimeProvider.System if not already registered
         services.TryAddSingleton(TimeProvider.System);
@@ -110,6 +113,7 @@ public static class ExtensionsToIHeroMessagingBuilderForSagas
         where TSaga : class, ISaga
         where TRepository : class, ISagaRepository<TSaga>
     {
+        if (builder is null) throw new ArgumentNullException(nameof(builder));
         var services = builder.Build();
         services.TryAddScoped<ISagaRepository<TSaga>, TRepository>();
         return builder;

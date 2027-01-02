@@ -77,7 +77,7 @@ def verify_release(directory, version, commit):
             raise ValueError(f"Release version mismatch: {package['file']}")
         for dependencies in package["dependencies"].values():
             internal = {name: value for name, value in dependencies.items() if name.startswith("HeroMessaging")}
-            expected = {name: version for name in RELEASE_IDS - {"HeroMessaging"}} if package["id"] == "HeroMessaging" else {}
+            expected = {"HeroMessaging.Abstractions": version} if package["id"] == "HeroMessaging" else {}
             if internal != expected:
                 raise ValueError(f"Internal dependency versions do not close over release packages: {package['file']}")
         if package["id"] == "HeroMessaging" and not package["dependencies"]:

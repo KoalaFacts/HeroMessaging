@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **.NET 11 target**: every library and test project that targeted net8.0/net9.0/net10.0 now also targets `net11.0` (.NET 11 GA, 2026-11-10), and CI builds and tests net11.0 on Ubuntu, Windows and macOS. Building from source needs the .NET 11 SDK (`global.json` 11.0.100, `latestPatch`). Benchmark projects stay on net8.0–net10.0 because BenchmarkDotNet 0.15.8 does not recognise the .NET 11 runtime.
 
+### Changed
+
+- **Wave 11b — SourceGenerator surgery, builder idempotency, EventBus pipeline caching, observability wiring & API/RingBuffer pruning** (see [ADR 0002 amendment](docs/adr/0002-transport-abstraction-layer.md#amendment-core-api-pruning-builder-idempotency-sourcegenerator-scope--ringbuffer-decoupling-2027-01-03)):
+  - Removed 8 broken/attribute-hijacking source generators from `HeroMessaging.SourceGenerators` (keeping `HandlerRegistrationGenerator` and `AotMetadataGenerator`) and aligned package version inheritance with `Directory.Build.props`.
+  - Made `HeroMessagingBuilder.Build()` idempotent (`TryAddSingleton`/`TryAddEnumerable` and monotonic scanner/plugin cursors) so repeated and sub-builder `Build()` calls (including `WithTransactions()`) never duplicate services, handlers, hosted services, or plugins.
+  - Made `IMetricsCollector` (`InMemoryMetricsCollector`) opt-in via `AddInMemoryMetrics()` / `ObservabilityBuilder.AddMetrics()` so `EventBus` caches pipelines by default in `AddHeroMessaging(...)` apps.
+  - Wired `EventBus.ConfigurePipeline()` to apply `UseOpenTelemetry()` when `IOpenTelemetryPipelineDecoratorFactory` is registered, and wired `ITransportInstrumentation` DI injection into `WithRabbitMq(...)` and `AddInMemoryTransport(...)`.
+  - Pruned `NotImplementedException`-throwing and no-op placeholder builder APIs (`ExtensionsToIStorageBuilder`, `UseJson`/`UseProtobuf`/`UseMessagePack` stubs, `AddHealthChecks`/`AddOpenTelemetry` stubs, `Production`/`Microservice`/`DiscoverPlugins`, `AddHeroMessagingProduction`/`AddHeroMessagingMicroservice`/`UseHeroMessagingProduction`).
+  - Decoupled `HeroMessaging.RingBuffer` from `HeroMessaging` (kept as an independent optional package) and deleted dead internal `RingBufferQueue` adapters and `UseRingBuffer*` extensions.
+
 ### Fixed
 
 - **Idempotency for queries**: with `WithIdempotency(...)` configured, `QueryProcessor.SendAsync` now deduplicates queries by message: a redelivered query (same `MessageId`) returns the cached response without running the handler again, a cached idempotent failure is rethrown, and transient failures and cancellations are not cached. Keys are `{configured key}:handler:{query type}` on JIT and NativeAOT alike. A response read back from a durable store as JSON is converted the same way as for commands (`[HM-IDEMPOTENCY-RESPONSE]` when it does not fit). Before, every delivery ran the query handler. Queries with distinct message IDs still run every time.

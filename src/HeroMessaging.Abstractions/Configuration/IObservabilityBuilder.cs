@@ -11,16 +11,6 @@ namespace HeroMessaging.Abstractions.Configuration;
 public interface IObservabilityBuilder
 {
     /// <summary>
-    /// Add health checks
-    /// </summary>
-    IObservabilityBuilder AddHealthChecks(Action<object>? configure = null);
-
-    /// <summary>
-    /// Add OpenTelemetry instrumentation
-    /// </summary>
-    IObservabilityBuilder AddOpenTelemetry(Action<OpenTelemetryOptions>? configure = null);
-
-    /// <summary>
     /// Add metrics collection
     /// </summary>
     IObservabilityBuilder AddMetrics(Action<MetricsOptions>? configure = null);
@@ -63,42 +53,6 @@ public interface IObservabilityBuilder
     /// Build and return the service collection
     /// </summary>
     IServiceCollection Build();
-}
-
-/// <summary>
-/// Configuration options for OpenTelemetry integration.
-/// </summary>
-public class OpenTelemetryOptions
-{
-    /// <summary>
-    /// Service name for telemetry. Default: "HeroMessaging".
-    /// </summary>
-    public string ServiceName { get; set; } = "HeroMessaging";
-
-    /// <summary>
-    /// OTLP exporter endpoint URL.
-    /// </summary>
-    public string? OtlpEndpoint { get; set; }
-
-    /// <summary>
-    /// Enable distributed tracing. Default: true.
-    /// </summary>
-    public bool EnableTracing { get; set; } = true;
-
-    /// <summary>
-    /// Enable metrics collection. Default: true.
-    /// </summary>
-    public bool EnableMetrics { get; set; } = true;
-
-    /// <summary>
-    /// Enable log export. Default: false.
-    /// </summary>
-    public bool EnableLogging { get; set; } = false;
-
-    /// <summary>
-    /// Additional resource attributes for telemetry.
-    /// </summary>
-    public Dictionary<string, string> ResourceAttributes { get; set; } = [];
 }
 
 /// <summary>

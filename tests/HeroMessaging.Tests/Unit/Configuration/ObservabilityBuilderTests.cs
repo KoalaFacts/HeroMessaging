@@ -40,105 +40,10 @@ public sealed class ObservabilityBuilderTests
 
     #endregion
 
-    #region AddHealthChecks Tests
-
-    [Fact]
-    public void AddHealthChecks_WithoutConfiguration_RegistersHealthChecks()
-    {
-        // Arrange
-        var builder = new ObservabilityBuilder(_services);
-
-        // Act
-        var result = builder.AddHealthChecks();
-
-        // Assert
-        Assert.Same(builder, result);
-    }
-
-    [Fact]
-    public void AddHealthChecks_WithConfiguration_AppliesConfiguration()
-    {
-        // Arrange
-        var builder = new ObservabilityBuilder(_services);
-        var configureWasCalled = false;
-
-        // Act
-        builder.AddHealthChecks(options =>
-        {
-            configureWasCalled = true;
-        });
-
-        // Assert
-        Assert.True(configureWasCalled);
-    }
-
-    [Fact]
-    public void AddHealthChecks_ReturnsBuilder_ForFluentChaining()
-    {
-        // Arrange
-        var builder = new ObservabilityBuilder(_services);
-
-        // Act
-        var result = builder.AddHealthChecks();
-
-        // Assert
-        Assert.Same(builder, result);
-    }
-
-    #endregion
-
-    #region AddOpenTelemetry Tests
-
-    [Fact]
-    public void AddOpenTelemetry_WithoutConfiguration_RegistersOpenTelemetry()
-    {
-        // Arrange
-        var builder = new ObservabilityBuilder(_services);
-
-        // Act
-        builder.AddOpenTelemetry();
-
-        // Assert
-        Assert.Contains(_services, s => s.ServiceType == typeof(OpenTelemetryOptions));
-    }
-
-    [Fact]
-    public void AddOpenTelemetry_WithConfiguration_AppliesConfiguration()
-    {
-        // Arrange
-        var builder = new ObservabilityBuilder(_services);
-        var configuredServiceName = string.Empty;
-
-        // Act
-        builder.AddOpenTelemetry(options =>
-        {
-            options.ServiceName = "TestService";
-            configuredServiceName = options.ServiceName;
-        });
-
-        // Assert
-        Assert.Equal("TestService", configuredServiceName);
-    }
-
-    [Fact]
-    public void AddOpenTelemetry_ReturnsBuilder_ForFluentChaining()
-    {
-        // Arrange
-        var builder = new ObservabilityBuilder(_services);
-
-        // Act
-        var result = builder.AddOpenTelemetry();
-
-        // Assert
-        Assert.Same(builder, result);
-    }
-
-    #endregion
-
     #region AddMetrics Tests
 
     [Fact]
-    public void AddMetrics_WithoutConfiguration_RegistersMetrics()
+    public void AddMetrics_WithoutConfiguration_RegistersMetricsAndCollector()
     {
         // Arrange
         var builder = new ObservabilityBuilder(_services);
@@ -148,6 +53,7 @@ public sealed class ObservabilityBuilderTests
 
         // Assert
         Assert.Contains(_services, s => s.ServiceType == typeof(MetricsOptions));
+        Assert.Contains(_services, s => s.ServiceType == typeof(HeroMessaging.Abstractions.Metrics.IMetricsCollector));
     }
 
     [Fact]
@@ -507,16 +413,6 @@ public sealed class ObservabilityBuilderTests
         Assert.False(options.EnableDiagnosticListeners);
     }
 
-    [Fact]
-    public void HealthCheckOptions_HasNullConfigureAction()
-    {
-        // Arrange & Act
-        var options = new HealthCheckOptions();
-
-        // Assert
-        Assert.Null(options.ConfigureAction);
-    }
-
     #endregion
 
     #region Integration Tests
@@ -529,8 +425,6 @@ public sealed class ObservabilityBuilderTests
 
         // Act
         var result = builder
-            .AddHealthChecks()
-            .AddOpenTelemetry(options => options.ServiceName = "TestService")
             .AddMetrics(options => options.EnableHistograms = true)
             .AddTracing(options => options.SamplingRate = 0.5)
             .AddLoggingEnrichment(options => options.IncludeScopes = true)
@@ -541,7 +435,6 @@ public sealed class ObservabilityBuilderTests
 
         // Assert
         Assert.Same(_services, result);
-        Assert.Contains(_services, s => s.ServiceType == typeof(OpenTelemetryOptions));
         Assert.Contains(_services, s => s.ServiceType == typeof(MetricsOptions));
         Assert.Contains(_services, s => s.ServiceType == typeof(TracingOptions));
         Assert.Contains(_services, s => s.ServiceType == typeof(LoggingOptions));

@@ -20,6 +20,8 @@ using HeroMessaging.Processing;
 using HeroMessaging.Storage;
 using HeroMessaging.Utilities;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace HeroMessaging.Configuration;
@@ -35,6 +37,8 @@ public class HeroMessagingBuilder : IHeroMessagingBuilder
     public IServiceCollection Services { get; }
     private readonly List<Action<IServiceCollection>> _assemblyScanners = [];
     private readonly List<IMessagingPlugin> _plugins = [];
+    private int _executedScannerCount;
+    private int _executedPluginCount;
     private readonly ProcessingOptions _processingOptions = new();
     private readonly EventBusOptions _eventBusOptions = new();
     private readonly Action<IServiceCollection> _registerJsonSerializer;
@@ -52,14 +56,14 @@ public class HeroMessagingBuilder : IHeroMessagingBuilder
     public HeroMessagingBuilder(IServiceCollection services)
         : this(
             services,
-            static s => s.AddSingleton<IJsonSerializer>(sp => new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>())),
+            static s => s.TryAddSingleton<IJsonSerializer>(sp => new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>())),
             static s =>
             {
-                s.AddSingleton<ICommandProcessor, CommandProcessor>();
-                s.AddSingleton<IQueryProcessor, QueryProcessor>();
+                s.TryAddSingleton<ICommandProcessor, CommandProcessor>();
+                s.TryAddSingleton<IQueryProcessor, QueryProcessor>();
             },
-            static s => s.AddSingleton<IEventBus, EventBus>(),
-            static s => s.AddSingleton<IOutboxProcessor, OutboxProcessor>())
+            static s => s.TryAddSingleton<IEventBus, EventBus>(),
+            static s => s.TryAddSingleton<IOutboxProcessor, OutboxProcessor>())
     {
     }
 
@@ -87,24 +91,24 @@ public class HeroMessagingBuilder : IHeroMessagingBuilder
         ArgumentNullException.ThrowIfNull(jsonContext);
         return new HeroMessagingBuilder(
             services,
-            s => s.AddSingleton<IJsonSerializer>(sp => new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>(), jsonContext)),
+            s => s.TryAddSingleton<IJsonSerializer>(sp => new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>(), jsonContext)),
             static s =>
             {
-                s.AddSingleton<ICommandProcessor>(sp => CommandProcessor.CreateAot(
+                s.TryAddSingleton<ICommandProcessor>(sp => CommandProcessor.CreateAot(
                     sp,
                     sp.GetService<ILogger<CommandProcessor>>(),
                     sp.GetService<TimeProvider>(),
                     sp.GetService<ProcessingOptions>()));
-                s.AddSingleton<IQueryProcessor>(sp => QueryProcessor.CreateAot(
+                s.TryAddSingleton<IQueryProcessor>(sp => QueryProcessor.CreateAot(
                     sp,
                     sp.GetService<ILogger<QueryProcessor>>(),
                     sp.GetService<TimeProvider>()));
             },
-            static s => s.AddSingleton<IEventBus>(sp => EventBus.CreateAot(
+            static s => s.TryAddSingleton<IEventBus>(sp => EventBus.CreateAot(
                 sp,
                 sp.GetService<ILogger<EventBus>>(),
                 sp.GetService<EventBusOptions>())),
-            static s => s.AddSingleton<IOutboxProcessor>(sp => OutboxProcessor.CreateAot(
+            static s => s.TryAddSingleton<IOutboxProcessor>(sp => OutboxProcessor.CreateAot(
                 sp.GetRequiredService<IOutboxStorage>(),
                 sp,
                 sp.GetService<ILogger<OutboxProcessor>>() ?? NullLogger<OutboxProcessor>.Instance,
@@ -123,24 +127,24 @@ public class HeroMessagingBuilder : IHeroMessagingBuilder
         ArgumentNullException.ThrowIfNull(typeInfoResolver);
         return new HeroMessagingBuilder(
             services,
-            s => s.AddSingleton<IJsonSerializer>(sp => new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>(), typeInfoResolver)),
+            s => s.TryAddSingleton<IJsonSerializer>(sp => new DefaultJsonSerializer(sp.GetRequiredService<DefaultBufferPoolManager>(), typeInfoResolver)),
             static s =>
             {
-                s.AddSingleton<ICommandProcessor>(sp => CommandProcessor.CreateAot(
+                s.TryAddSingleton<ICommandProcessor>(sp => CommandProcessor.CreateAot(
                     sp,
                     sp.GetService<ILogger<CommandProcessor>>(),
                     sp.GetService<TimeProvider>(),
                     sp.GetService<ProcessingOptions>()));
-                s.AddSingleton<IQueryProcessor>(sp => QueryProcessor.CreateAot(
+                s.TryAddSingleton<IQueryProcessor>(sp => QueryProcessor.CreateAot(
                     sp,
                     sp.GetService<ILogger<QueryProcessor>>(),
                     sp.GetService<TimeProvider>()));
             },
-            static s => s.AddSingleton<IEventBus>(sp => EventBus.CreateAot(
+            static s => s.TryAddSingleton<IEventBus>(sp => EventBus.CreateAot(
                 sp,
                 sp.GetService<ILogger<EventBus>>(),
                 sp.GetService<EventBusOptions>())),
-            static s => s.AddSingleton<IOutboxProcessor>(sp => OutboxProcessor.CreateAot(
+            static s => s.TryAddSingleton<IOutboxProcessor>(sp => OutboxProcessor.CreateAot(
                 sp.GetRequiredService<IOutboxStorage>(),
                 sp,
                 sp.GetService<ILogger<OutboxProcessor>>() ?? NullLogger<OutboxProcessor>.Instance,
@@ -344,87 +348,23 @@ public class HeroMessagingBuilder : IHeroMessagingBuilder
         return this;
     }
     /// <summary>
-    /// Executes production.
-    /// </summary>
-
-    public IHeroMessagingBuilder Production(string connectionString)
-    {
-        WithMediator();
-        WithEventBus();
-        WithQueues();
-        WithOutbox();
-        WithInbox();
-        return this;
-    }
-    /// <summary>
-    /// Executes microservice.
-    /// </summary>
-
-    public IHeroMessagingBuilder Microservice(string connectionString)
-    {
-        WithEventBus();
-        WithOutbox();
-        WithInbox();
-        ConfigureProcessing(options =>
-        {
-            options.SequentialProcessing = false;
-            options.MaxConcurrency = Environment.ProcessorCount * 2;
-        });
-        return this;
-    }
-    /// <summary>
-    /// Executes discover plugins.
-    /// </summary>
-
-    public IHeroMessagingBuilder DiscoverPlugins()
-    {
-        // Discover plugins from the current app domain
-        return DiscoverPlugins(AppDomain.CurrentDomain.BaseDirectory);
-    }
-    /// <summary>
-    /// Executes discover plugins.
-    /// </summary>
-
-    public IHeroMessagingBuilder DiscoverPlugins(string directory)
-    {
-        // This would be implemented with the plugin discovery system
-        // For now, it's a placeholder
-        return this;
-    }
-    /// <summary>
-    /// Executes discover plugins.
-    /// </summary>
-
-    public IHeroMessagingBuilder DiscoverPlugins(Assembly assembly)
-    {
-        // This would scan the assembly for plugins
-        // For now, it's a placeholder
-        return this;
-    }
-    /// <summary>
     /// Executes build.
     /// </summary>
 
     public IServiceCollection Build()
     {
         // Register TimeProvider if not already registered
-        if (!Services.Any(s => s.ServiceType == typeof(TimeProvider)))
-        {
-            Services.AddSingleton(TimeProvider.System);
-        }
+        Services.TryAddSingleton(TimeProvider.System);
 
         // Register core utilities for JSON serialization and buffer pooling
-        if (!Services.Any(s => s.ServiceType == typeof(DefaultBufferPoolManager)))
-        {
-            Services.AddSingleton<DefaultBufferPoolManager>();
-        }
+        Services.TryAddSingleton<DefaultBufferPoolManager>();
 
         if (!Services.Any(s => s.ServiceType == typeof(IJsonSerializer)))
         {
             _registerJsonSerializer(Services);
         }
 
-        Services.AddSingleton(_processingOptions);
+        Services.TryAddSingleton(_processingOptions);
 
         // The Inbox, Outbox and queue processors dispatch persisted messages to local handlers
         // through IHeroMessaging, which needs the command, query and event processors.
@@ -438,7 +378,7 @@ public class HeroMessagingBuilder : IHeroMessagingBuilder
         if (_withEventBus || dispatchesPersistedMessages)
         {
             // Register the pipeline-based EventBus
-            Services.AddSingleton(_eventBusOptions);
+            Services.TryAddSingleton(_eventBusOptions);
             _registerEventBus(Services);
 
             // Register pipeline services
@@ -447,32 +387,33 @@ public class HeroMessagingBuilder : IHeroMessagingBuilder
 
         if (_withQueues)
         {
-            Services.AddSingleton<IQueueProcessor, QueueProcessor>();
+            Services.TryAddSingleton<IQueueProcessor, QueueProcessor>();
         }
 
         if (_withOutbox)
         {
             _registerOutboxProcessor(Services);
-            Services.AddHostedService<OutboxHostedService>();
+            Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, OutboxHostedService>());
         }
 
         if (_withInbox)
         {
-            Services.AddSingleton<IInboxProcessor, InboxProcessor>();
-            Services.AddHostedService<InboxHostedService>();
+            Services.TryAddSingleton<IInboxProcessor, InboxProcessor>();
+            Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, InboxHostedService>());
         }
 
-        Services.AddSingleton<IHeroMessaging, HeroMessagingService>();
+        Services.TryAddSingleton<IHeroMessaging, HeroMessagingService>();
 
         RegisterHandlers();
 
-        foreach (var plugin in _plugins)
+        for (var i = _executedPluginCount; i < _plugins.Count; i++)
         {
-            plugin.Configure(Services);
+            _plugins[i].Configure(Services);
         }
+        _executedPluginCount = _plugins.Count;
 
         // Register configuration validator
-        Services.AddSingleton<IConfigurationValidator>(sp =>
+        Services.TryAddSingleton<IConfigurationValidator>(sp =>
             new ConfigurationValidator(Services, sp.GetService<ILogger<ConfigurationValidator>>()));
 
         return Services;
@@ -480,10 +421,11 @@ public class HeroMessagingBuilder : IHeroMessagingBuilder
 
     private void RegisterHandlers()
     {
-        foreach (var scanner in _assemblyScanners)
+        for (var i = _executedScannerCount; i < _assemblyScanners.Count; i++)
         {
-            scanner(Services);
+            _assemblyScanners[i](Services);
         }
+        _executedScannerCount = _assemblyScanners.Count;
     }
 
 #if NET8_0_OR_GREATER

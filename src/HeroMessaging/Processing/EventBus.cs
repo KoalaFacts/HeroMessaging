@@ -163,6 +163,11 @@ public class EventBus : IEventBus, IHandlerCancellableEventPublisher, IAsyncDisp
 
     private void ConfigurePipeline()
     {
+        if (_serviceProvider.GetService<HeroMessaging.Abstractions.Observability.IOpenTelemetryPipelineDecoratorFactory>() is not null)
+        {
+            _pipelineBuilder.UseOpenTelemetry();
+        }
+
         _pipelineBuilder
             .UseMetrics()           // Outermost - collect metrics for everything
             .UseLogging()           // Log the entire process

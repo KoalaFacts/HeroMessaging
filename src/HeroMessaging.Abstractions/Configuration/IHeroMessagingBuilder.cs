@@ -146,38 +146,9 @@ public interface IHeroMessagingBuilder
 #endif
 
     /// <summary>
-    /// Discovers and loads plugins from the default location.
-    /// </summary>
-    IHeroMessagingBuilder DiscoverPlugins();
-
-    /// <summary>
-    /// Discovers and loads plugins from a specific directory.
-    /// </summary>
-    /// <param name="directory">The directory to search for plugins</param>
-    IHeroMessagingBuilder DiscoverPlugins(string directory);
-
-    /// <summary>
-    /// Discovers and loads plugins from a specific assembly.
-    /// </summary>
-    /// <param name="assembly">The assembly to search for plugins</param>
-    IHeroMessagingBuilder DiscoverPlugins(Assembly assembly);
-
-    /// <summary>
     /// Configures for development environment with in-memory storage.
     /// </summary>
     IHeroMessagingBuilder Development();
-
-    /// <summary>
-    /// Configures for production environment with persistent storage.
-    /// </summary>
-    /// <param name="connectionString">The database connection string</param>
-    IHeroMessagingBuilder Production(string connectionString);
-
-    /// <summary>
-    /// Configures for microservice environment with distributed messaging.
-    /// </summary>
-    /// <param name="connectionString">The message broker connection string</param>
-    IHeroMessagingBuilder Microservice(string connectionString);
 
     /// <summary>
     /// Builds and returns the configured service collection.

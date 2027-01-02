@@ -56,12 +56,12 @@ public sealed class PersistedMessageDispatchConfigurationTests
     }
 
     [Fact]
-    public async Task Microservice_InboxCommand_ReachesItsCommandHandler()
+    public async Task InboxWithEventBusAndOutbox_InboxCommand_ReachesItsCommandHandler()
     {
         var ledger = new HandlerLedger();
         var services = new ServiceCollection().AddLogging().AddSingleton(ledger);
         services.AddTransient<ICommandHandler<InboxTestCommand>, InboxTestCommandHandler>();
-        new HeroMessagingBuilder(services).UseInMemoryStorage().Microservice("unused").Build();
+        new HeroMessagingBuilder(services).UseInMemoryStorage().WithEventBus().WithOutbox().WithInbox().Build();
 
         var entry = await RunInboxAsync(services, ledger, new InboxTestCommand());
 

@@ -1,3 +1,4 @@
+using HeroMessaging.SourceGenerators;
 using HeroMessaging.SourceGenerators.Generators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -12,166 +13,156 @@ public class GeneratorBehaviorTests
         .Split(Path.PathSeparator)
         .Select(path => MetadataReference.CreateFromFile(path))];
 
-    public class Builder
+    public class PackageSurface
     {
         [Fact]
-        public void GeneratesFluentMethodsForWritableProperties()
+        public void AllPackagedGenerators_DoNotConflictWithStandardPartialAttributes()
         {
-            var generated = Generate(new MessageBuilderGenerator(), """
-                namespace Sample;
-                [GenerateBuilder]
-                public class Order
+            var generatorTypes = typeof(HandlerRegistrationGenerator).Assembly
+                .GetTypes()
+                .Where(t => t.GetCustomAttributes(typeof(GeneratorAttribute), inherit: false).Length > 0)
+                .OrderBy(t => t.Name, StringComparer.Ordinal)
+                .ToArray();
+
+            Assert.Equal(
+                [nameof(AotMetadataGenerator), nameof(HandlerRegistrationGenerator)],
+                [.. generatorTypes.Select(t => t.Name)]);
+
+            const string source = """
+                using System;
+                using System.Collections.Generic;
+                using System.Text.Json.Serialization;
+                using System.Text.RegularExpressions;
+                using System.Threading;
+                using System.Threading.Tasks;
+
+                namespace Microsoft.Extensions.Logging
                 {
-                    public string Id { get; set; } = "";
-                    public int Quantity { get; init; }
-                    public static int Shared { get; set; }
+                    public interface ILogger { }
+                    [AttributeUsage(AttributeTargets.Method)]
+                    public sealed class LoggerMessageAttribute(int eventId, string message) : Attribute { }
                 }
-                public sealed class GenerateBuilderAttribute : System.Attribute { }
-                """);
 
-            Assert.Contains("public sealed class OrderBuilder", generated);
-            Assert.Contains("WithId(", generated);
-            Assert.Contains("WithQuantity(", generated);
-            Assert.DoesNotContain("WithShared(", generated);
-        }
-    }
-
-    public class Validator
-    {
-        [Fact]
-        public void GeneratesValidationMethodsForAttributedType()
-        {
-            var generated = Generate(new MessageValidatorGenerator(), """
-                namespace Sample;
-                [GenerateValidator]
-                public class Order
+                namespace HeroMessaging.Abstractions.Messages
                 {
-                    public string Id { get; set; } = "";
+                    public interface IMessage { }
                 }
-                public sealed class GenerateValidatorAttribute : System.Attribute { }
-                """);
-
-            Assert.Contains("public sealed class OrderValidator", generated);
-            Assert.Contains("ValidateAndThrow(", generated);
-            Assert.Contains("GetValidationErrors(", generated);
-        }
-    }
-
-    public class IdempotencyKey
-    {
-        [Fact]
-        public void UsesOnlyExistingRequestedProperties()
-        {
-            var generated = Generate(new IdempotencyKeyGenerator(), """
-                namespace Sample;
-                [GenerateIdempotencyKey("OrderId", "Missing")]
-                public class Order
+                namespace HeroMessaging.Abstractions.Handlers
                 {
-                    public string OrderId { get; set; } = "";
-                }
-                public sealed class GenerateIdempotencyKeyAttribute : System.Attribute
-                {
-                    public GenerateIdempotencyKeyAttribute(params string[] properties) { }
-                }
-                """);
-
-            Assert.Contains("OrderIdempotencyKeyGenerator", generated);
-            Assert.Contains("sb.Append(message.OrderId)", generated);
-            Assert.DoesNotContain("message.Missing", generated);
-        }
-    }
-
-    public class Saga
-    {
-        [Fact]
-        public void GeneratesInitialStateAndHandlers()
-        {
-            var generated = Generate(new SagaDslGenerator(), """
-                namespace Sample;
-                [GenerateSaga]
-                public partial class PurchaseSaga
-                {
-                    [SagaState("Submitted"), InitialState]
-                    public class Submitted
+                    public interface ICommandHandler<TCommand>
                     {
-                        [On<Placed>]
-                        public void HandlePlaced() { }
-
-                        [Compensate]
-                        public void Undo() { }
-
-                        [OnTimeout(30)]
-                        public void OnTimeout() { }
+                        Task HandleAsync(TCommand command, CancellationToken cancellationToken = default);
+                    }
+                    public interface IEventHandler<TEvent>
+                    {
+                        Task HandleAsync(TEvent @event, CancellationToken cancellationToken = default);
                     }
                 }
-                public class Placed { }
-                public sealed class GenerateSagaAttribute : System.Attribute { }
-                public sealed class SagaStateAttribute(string name) : System.Attribute { }
-                public sealed class InitialStateAttribute : System.Attribute { }
-                public sealed class OnAttribute<T> : System.Attribute { }
-                public sealed class CompensateAttribute : System.Attribute { }
-                public sealed class OnTimeoutAttribute(int seconds) : System.Attribute { }
-                """);
-
-            Assert.Contains("PurchaseSaga", generated);
-            Assert.Contains("Submitted", generated);
-            Assert.Contains("HandlePlaced", generated);
-            Assert.Contains("Undo", generated);
-        }
-    }
-
-    public class TestDataBuilder
-    {
-        [Fact]
-        public void GeneratesRandomizedBuilderForAnnotatedProperties()
-        {
-            var generated = Generate(new TestDataBuilderGenerator(), """
-                namespace Sample;
-                [GenerateTestDataBuilder]
-                public class Customer
+                namespace HeroMessaging.Abstractions.Storage
                 {
-                    [RandomString(Length = 12, Prefix = "user-")]
-                    public string Name { get; set; } = "";
-
-                    [RandomInt(Min = 10, Max = 20)]
-                    public int Age { get; set; }
-
-                    [RandomEmail(Domain = "example.test")]
-                    public string Email { get; set; } = "";
+                    public interface IMessageTypeResolver
+                    {
+                        Type? Resolve(string typeName);
+                    }
+                    public sealed class RegisteredMessageTypeResolver : IMessageTypeResolver
+                    {
+                        public RegisteredMessageTypeResolver Register<TMessage>() where TMessage : HeroMessaging.Abstractions.Messages.IMessage => this;
+                        public Type? Resolve(string typeName) => null;
+                    }
                 }
-                """);
-
-            Assert.Contains("class CustomerBuilder", generated);
-            Assert.Contains("WithRandomData()", generated);
-            Assert.Contains("WithName(", generated);
-            Assert.Contains("CreateMany(int count)", generated);
-        }
-    }
-
-    public class Contract
-    {
-        [Fact]
-        public void GeneratesSchemaAndSampleTests()
-        {
-            var generated = Generate(new ContractTestGenerator(), """
-                namespace Sample;
-                [GenerateContractTests(Version = "v2")]
-                public class Order
+                namespace HeroMessaging.Abstractions.Serialization
                 {
-                    [ContractRequired]
-                    public string Id { get; set; } = "";
-
-                    [ContractDeprecated]
-                    public string Legacy { get; set; } = "";
-
-                    [ContractSample("baseline")]
-                    public static Order Baseline() => new();
+                    public interface IMessageSerializer
+                    {
+                        ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default);
+                    }
+                    public interface IMessageSerializationDispatcher
+                    {
+                        bool TrySerializeAsync(
+                            IMessageSerializer serializer,
+                            HeroMessaging.Abstractions.Messages.IMessage message,
+                            CancellationToken cancellationToken,
+                            out ValueTask<byte[]> result);
+                    }
                 }
-                """);
+                namespace HeroMessaging.Abstractions.Plugins
+                {
+                    public interface IMessagingPlugin
+                    {
+                        string Name { get; }
+                        void Configure(Microsoft.Extensions.DependencyInjection.IServiceCollection services);
+                    }
+                }
 
-            Assert.Contains("OrderContractTests", generated);
-            Assert.Contains("SchemaSnapshot", generated);
-            Assert.Contains("baseline", generated);
+                namespace Sample
+                {
+                    public sealed class PingCommand : HeroMessaging.Abstractions.Messages.IMessage { }
+                    public sealed class PingEvent : HeroMessaging.Abstractions.Messages.IMessage { }
+
+                    public sealed class PingCommandHandler : HeroMessaging.Abstractions.Handlers.ICommandHandler<PingCommand>
+                    {
+                        public Task HandleAsync(PingCommand command, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+
+                    public sealed class PingEventHandler : HeroMessaging.Abstractions.Handlers.IEventHandler<PingEvent>
+                    {
+                        public Task HandleAsync(PingEvent @event, CancellationToken cancellationToken = default) => Task.CompletedTask;
+                    }
+
+                    [JsonSerializable(typeof(PingCommand))]
+                    public partial class AppJsonContext : JsonSerializerContext
+                    {
+                        public AppJsonContext() : base(null) { }
+                        public override System.Text.Json.Serialization.Metadata.JsonTypeInfo? GetTypeInfo(Type type) => null;
+                        protected override System.Text.Json.JsonSerializerOptions? GeneratedSerializerOptions => null;
+                    }
+
+                    public static partial class SampleLogs
+                    {
+                        [Microsoft.Extensions.Logging.LoggerMessage(1, "Ping")]
+                        public static partial void LogPing(Microsoft.Extensions.Logging.ILogger logger);
+                        public static partial void LogPing(Microsoft.Extensions.Logging.ILogger logger) { }
+                    }
+
+                    public static partial class SampleRegex
+                    {
+                        [GeneratedRegex("^[a-z]+$")]
+                        public static partial Regex Identifier();
+                        public static partial Regex Identifier() => new("^[a-z]+$");
+                    }
+                }
+                """;
+
+            var ct = TestContext.Current.CancellationToken;
+            var compilation = CSharpCompilation.Create(
+                "PackagedGeneratorsSafetyProbe",
+                [CSharpSyntaxTree.ParseText(source, cancellationToken: ct)],
+                References,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+
+            var generators = generatorTypes
+                .Select(t => ((IIncrementalGenerator)Activator.CreateInstance(t)!).AsSourceGenerator())
+                .ToArray();
+
+            var driver = CSharpGeneratorDriver.Create(generators);
+            driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var generatorDiagnostics, ct);
+
+            Assert.DoesNotContain(generatorDiagnostics, d => d.Severity >= DiagnosticSeverity.Warning);
+            var generatedSources = outputCompilation.SyntaxTrees
+                .Skip(1)
+                .Select(t => t.GetText(ct).ToString())
+                .ToArray();
+            var combined = string.Join("\n", generatedSources);
+
+            Assert.Contains("AddGeneratedHandlers", combined);
+            Assert.Contains("AddGeneratedAotMetadata", combined);
+            Assert.DoesNotContain("SampleLogs", combined);
+            Assert.DoesNotContain("SampleRegex", combined);
+            Assert.DoesNotContain("AppJsonContext", combined);
+
+            using var peStream = new MemoryStream();
+            var emitResult = outputCompilation.Emit(peStream, cancellationToken: ct);
+            Assert.True(emitResult.Success, string.Join(Environment.NewLine, emitResult.Diagnostics));
         }
     }
 
@@ -701,47 +692,6 @@ public class GeneratorBehaviorTests
             var assembly = System.Reflection.Assembly.Load(bytes.ToArray());
             var method = assembly.GetType("Sample.Probe", throwOnError: true)!.GetMethod("Run")!;
             Assert.Equal(2, Assert.IsType<int>(method.Invoke(null, null)));
-        }
-    }
-
-    public class Logging
-    {
-        [Fact]
-        public void OmitsSensitiveParametersFromEntryLog()
-        {
-            var generated = Generate(new MethodLoggingGenerator(), """
-                namespace Sample;
-                public partial class Worker
-                {
-                    [LogMethod]
-                    public partial void Send(string queue, [NoLog] string secret);
-                }
-                """);
-
-            Assert.Contains("Entering Send", generated);
-            Assert.Contains("queue={queue}", generated);
-            Assert.DoesNotContain("secret={secret}", generated);
-        }
-    }
-
-    public class Metrics
-    {
-        [Fact]
-        public void GeneratesMeterAndTaggedMethod()
-        {
-            var generated = Generate(new MetricsInstrumentationGenerator(), """
-                namespace Sample;
-                [GenerateMetrics]
-                public partial class Worker
-                {
-                    [InstrumentMethod]
-                    public partial void Send([MetricTag] string queue);
-                }
-                """);
-
-            Assert.Contains("CreateCounter<long>", generated);
-            Assert.Contains("CreateHistogram<double>", generated);
-            Assert.Contains("queue", generated);
         }
     }
 
