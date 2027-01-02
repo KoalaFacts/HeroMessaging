@@ -101,13 +101,13 @@ public class ProtobufMessageSerializer(
     /// Executes serialize async.
     /// </summary>
 
-    public async ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
+    public ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         if (message == null)
         {
-            return [];
+            return new ValueTask<byte[]>([]);
         }
 
         using var stream = new PooledBufferStream();
@@ -121,52 +121,75 @@ public class ProtobufMessageSerializer(
 
         if (_options.EnableCompression)
         {
-            data = await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
+            return CompressSerializedAsync(data, cancellationToken);
         }
 
-        return data;
+        return new ValueTask<byte[]>(data);
+    }
+
+    private async ValueTask<byte[]> CompressSerializedAsync(byte[] data, CancellationToken cancellationToken)
+        => await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
+    /// <summary>
+    /// Executes deserialize async.
+    /// </summary>
+
+    public ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
+    {
+        if (data == null || data.Length == 0)
+        {
+            return new ValueTask<T>(default(T)!);
+        }
+
+        if (_options.EnableCompression)
+        {
+            return DecompressAndDeserializeAsync<T>(data, cancellationToken);
+        }
+
+        return new ValueTask<T>(DeserializeCore<T>(data));
+    }
+
+    private async ValueTask<T> DecompressAndDeserializeAsync<T>(byte[] data, CancellationToken cancellationToken) where T : class
+    {
+        data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+        return DeserializeCore<T>(data);
+    }
+
+    private T DeserializeCore<T>(byte[] data) where T : class
+    {
+        EnsureMessageSize(data.Length);
+        using var stream = new MemoryStream(data);
+        return _typeModel.Deserialize<T>(stream);
     }
     /// <summary>
     /// Executes deserialize async.
     /// </summary>
 
-    public async ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
+    public ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
     {
         if (data == null || data.Length == 0)
         {
-            return default!;
+            return new ValueTask<object?>((object?)null);
         }
 
         if (_options.EnableCompression)
         {
-            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+            return DecompressAndDeserializeAsync(data, messageType, cancellationToken);
         }
 
-        EnsureMessageSize(data.Length);
-        using var stream = new MemoryStream(data);
-        var result = _typeModel.Deserialize<T>(stream);
-        return result!;
+        return new ValueTask<object?>(DeserializeCore(data, messageType));
     }
-    /// <summary>
-    /// Executes deserialize async.
-    /// </summary>
 
-    public async ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
+    private async ValueTask<object?> DecompressAndDeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken)
     {
-        if (data == null || data.Length == 0)
-        {
-            return null;
-        }
+        data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+        return DeserializeCore(data, messageType);
+    }
 
-        if (_options.EnableCompression)
-        {
-            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
-        }
-
+    private object? DeserializeCore(byte[] data, Type messageType)
+    {
         EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data);
-        var result = _typeModel.Deserialize(stream, null, messageType);
-        return result;
+        return _typeModel.Deserialize(stream, null, messageType);
     }
     /// <summary>
     /// Executes serialize.
@@ -199,9 +222,27 @@ public class ProtobufMessageSerializer(
 
     public bool TrySerialize<T>(T message, Span<byte> destination, out int bytesWritten)
     {
+        if (message == null)
+        {
+            bytesWritten = 0;
+            return true;
+        }
+
         try
         {
-            bytesWritten = Serialize(message, destination);
+            using var stream = new PooledBufferStream(Math.Max(destination.Length, 256));
+            _typeModel.Serialize(stream, message);
+
+            var written = stream.WrittenCount;
+            if ((_options.MaxMessageSize > 0 && written > _options.MaxMessageSize) ||
+                written > destination.Length)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            stream.WrittenSpan.CopyTo(destination);
+            bytesWritten = written;
             return true;
         }
         catch
@@ -307,13 +348,13 @@ public class TypedProtobufMessageSerializer(
     /// Executes serialize async.
     /// </summary>
 
-    public async ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
+    public ValueTask<byte[]> SerializeAsync<T>(T message, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         if (message == null)
         {
-            return [];
+            return new ValueTask<byte[]>([]);
         }
 
         using var stream = new PooledBufferStream();
@@ -337,27 +378,41 @@ public class TypedProtobufMessageSerializer(
 
         if (_options.EnableCompression)
         {
-            data = await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
+            return CompressSerializedAsync(data, cancellationToken);
         }
 
-        return data;
+        return new ValueTask<byte[]>(data);
     }
+
+    private async ValueTask<byte[]> CompressSerializedAsync(byte[] data, CancellationToken cancellationToken)
+        => await _compressionProvider.CompressAsync(data, _options.CompressionLevel, cancellationToken).ConfigureAwait(false);
     /// <summary>
     /// Executes deserialize async.
     /// </summary>
 
-    public async ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
+    public ValueTask<T> DeserializeAsync<T>(byte[] data, CancellationToken cancellationToken = default) where T : class
     {
         if (data == null || data.Length == 0)
         {
-            return default!;
+            return new ValueTask<T>(default(T)!);
         }
 
         if (_options.EnableCompression)
         {
-            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+            return DecompressAndDeserializeAsync<T>(data, cancellationToken);
         }
 
+        return new ValueTask<T>(DeserializeCore<T>(data));
+    }
+
+    private async ValueTask<T> DecompressAndDeserializeAsync<T>(byte[] data, CancellationToken cancellationToken) where T : class
+    {
+        data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+        return DeserializeCore<T>(data);
+    }
+
+    private T DeserializeCore<T>(byte[] data) where T : class
+    {
         EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data);
 
@@ -367,25 +422,35 @@ public class TypedProtobufMessageSerializer(
             Serializer.DeserializeWithLengthPrefix<string>(stream, PrefixStyle.Base128);
         }
 
-        var result = (T?)_typeModel.DeserializeWithLengthPrefix(stream, null, typeof(T), PrefixStyle.Base128, 0);
-        return result!;
+        return (T?)_typeModel.DeserializeWithLengthPrefix(stream, null, typeof(T), PrefixStyle.Base128, 0)!;
     }
     /// <summary>
     /// Executes deserialize async.
     /// </summary>
 
-    public async ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
+    public ValueTask<object?> DeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken = default)
     {
         if (data == null || data.Length == 0)
         {
-            return null;
+            return new ValueTask<object?>((object?)null);
         }
 
         if (_options.EnableCompression)
         {
-            data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+            return DecompressAndDeserializeAsync(data, messageType, cancellationToken);
         }
 
+        return new ValueTask<object?>(DeserializeCore(data, messageType));
+    }
+
+    private async ValueTask<object?> DecompressAndDeserializeAsync(byte[] data, Type messageType, CancellationToken cancellationToken)
+    {
+        data = await _compressionProvider.DecompressAsync(data, cancellationToken).ConfigureAwait(false);
+        return DeserializeCore(data, messageType);
+    }
+
+    private object? DeserializeCore(byte[] data, Type messageType)
+    {
         EnsureMessageSize(data.Length);
         using var stream = new MemoryStream(data);
 
@@ -401,8 +466,7 @@ public class TypedProtobufMessageSerializer(
             // If type not in registry, fall back to the provided messageType (safe default)
         }
 
-        var result = _typeModel.DeserializeWithLengthPrefix(stream, null, messageType, PrefixStyle.Base128, 0);
-        return result;
+        return _typeModel.DeserializeWithLengthPrefix(stream, null, messageType, PrefixStyle.Base128, 0);
     }
     /// <summary>
     /// Executes serialize.
@@ -442,9 +506,34 @@ public class TypedProtobufMessageSerializer(
 
     public bool TrySerialize<T>(T message, Span<byte> destination, out int bytesWritten)
     {
+        if (message == null)
+        {
+            bytesWritten = 0;
+            return true;
+        }
+
         try
         {
-            bytesWritten = Serialize(message, destination);
+            using var stream = new PooledBufferStream(Math.Max(destination.Length, 256));
+
+            if (_options.IncludeTypeInformation && message != null)
+            {
+                var typeName = message.GetType().AssemblyQualifiedName ?? "";
+                Serializer.SerializeWithLengthPrefix(stream, typeName, PrefixStyle.Base128);
+            }
+
+            _typeModel.SerializeWithLengthPrefix(stream, message, typeof(T), PrefixStyle.Base128, 0);
+
+            var written = stream.WrittenCount;
+            if ((_options.MaxMessageSize > 0 && written > _options.MaxMessageSize) ||
+                written > destination.Length)
+            {
+                bytesWritten = 0;
+                return false;
+            }
+
+            stream.WrittenSpan.CopyTo(destination);
+            bytesWritten = written;
             return true;
         }
         catch

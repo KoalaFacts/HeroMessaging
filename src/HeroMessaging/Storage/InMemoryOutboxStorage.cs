@@ -10,6 +10,9 @@ namespace HeroMessaging.Storage;
 
 public class InMemoryOutboxStorage : IOutboxStorage
 {
+    private static readonly Task<IEnumerable<OutboxEntry>> EmptyEntriesTask = Task.FromResult<IEnumerable<OutboxEntry>>(Array.Empty<OutboxEntry>());
+    private static readonly Task<long> ZeroTask = Task.FromResult(0L);
+
     /// <summary>
     /// Represents entries.
     /// </summary>
@@ -47,43 +50,71 @@ public class InMemoryOutboxStorage : IOutboxStorage
 
     public Task<IEnumerable<OutboxEntry>> GetPendingAsync(OutboxQuery query, CancellationToken cancellationToken = default)
     {
-        var pending = _entries.Values.AsEnumerable();
-
-        if (query.Status.HasValue)
+        if (query.Limit <= 0 || _entries.IsEmpty)
         {
-            var status = query.Status.Value switch
+            return EmptyEntriesTask;
+        }
+
+        var status = query.Status.HasValue
+            ? query.Status.Value switch
             {
                 OutboxStatus.Pending => OutboxStatus.Pending,
                 OutboxStatus.Processing => OutboxStatus.Processing,
                 OutboxStatus.Processed => OutboxStatus.Processed,
                 OutboxStatus.Failed => OutboxStatus.Failed,
                 _ => OutboxStatus.Pending
-            };
-            pending = pending.Where(e => e.Status == status);
-        }
-        else
+            }
+            : OutboxStatus.Pending;
+
+        var now = _timeProvider.GetUtcNow();
+        List<OutboxEntry>? matches = null;
+
+        foreach (var kvp in _entries)
         {
-            pending = pending.Where(e => e.Status == OutboxStatus.Pending);
+            var entry = kvp.Value;
+            if (entry.Status != status)
+            {
+                continue;
+            }
+
+            if (entry.NextRetryAt is { } nextRetry && nextRetry > now)
+            {
+                continue;
+            }
+
+            if (query.OlderThan.HasValue && entry.CreatedAt >= query.OlderThan.Value)
+            {
+                continue;
+            }
+
+            if (query.NewerThan.HasValue && entry.CreatedAt <= query.NewerThan.Value)
+            {
+                continue;
+            }
+
+            (matches ??= []).Add(entry);
         }
 
-        pending = pending.Where(e => e.NextRetryAt == null || e.NextRetryAt <= _timeProvider.GetUtcNow());
-
-        if (query.OlderThan.HasValue)
+        if (matches is null)
         {
-            pending = pending.Where(e => e.CreatedAt < query.OlderThan.Value);
+            return EmptyEntriesTask;
         }
 
-        if (query.NewerThan.HasValue)
+        if (matches.Count > 1)
         {
-            pending = pending.Where(e => e.CreatedAt > query.NewerThan.Value);
+            matches.Sort(static (left, right) =>
+            {
+                var byPriority = right.Options.Priority.CompareTo(left.Options.Priority);
+                return byPriority != 0 ? byPriority : left.CreatedAt.CompareTo(right.CreatedAt);
+            });
         }
 
-        pending = pending
-            .OrderByDescending(e => e.Options.Priority)
-            .ThenBy(e => e.CreatedAt)
-            .Take(query.Limit);
+        if (matches.Count > query.Limit)
+        {
+            matches.RemoveRange(query.Limit, matches.Count - query.Limit);
+        }
 
-        return Task.FromResult(pending);
+        return Task.FromResult<IEnumerable<OutboxEntry>>(matches);
     }
     /// <summary>
     /// Executes get pending async.
@@ -91,14 +122,43 @@ public class InMemoryOutboxStorage : IOutboxStorage
 
     public Task<IEnumerable<OutboxEntry>> GetPendingAsync(int limit = 100, CancellationToken cancellationToken = default)
     {
-        var pending = _entries.Values
-            .Where(e => e.Status == OutboxStatus.Pending &&
-                       (e.NextRetryAt == null || e.NextRetryAt <= _timeProvider.GetUtcNow()))
-            .OrderByDescending(e => e.Options.Priority)
-            .ThenBy(e => e.CreatedAt)
-            .Take(limit);
+        if (limit <= 0 || _entries.IsEmpty)
+        {
+            return EmptyEntriesTask;
+        }
 
-        return Task.FromResult(pending);
+        var now = _timeProvider.GetUtcNow();
+        List<OutboxEntry>? matches = null;
+
+        foreach (var kvp in _entries)
+        {
+            var entry = kvp.Value;
+            if (entry.Status == OutboxStatus.Pending && (entry.NextRetryAt is null || entry.NextRetryAt <= now))
+            {
+                (matches ??= []).Add(entry);
+            }
+        }
+
+        if (matches is null)
+        {
+            return EmptyEntriesTask;
+        }
+
+        if (matches.Count > 1)
+        {
+            matches.Sort(static (left, right) =>
+            {
+                var byPriority = right.Options.Priority.CompareTo(left.Options.Priority);
+                return byPriority != 0 ? byPriority : left.CreatedAt.CompareTo(right.CreatedAt);
+            });
+        }
+
+        if (matches.Count > limit)
+        {
+            matches.RemoveRange(limit, matches.Count - limit);
+        }
+
+        return Task.FromResult<IEnumerable<OutboxEntry>>(matches);
     }
     /// <summary>
     /// Executes mark processed async.
@@ -154,8 +214,21 @@ public class InMemoryOutboxStorage : IOutboxStorage
 
     public Task<long> GetPendingCountAsync(CancellationToken cancellationToken = default)
     {
-        var count = _entries.Values.Count(e => e.Status == OutboxStatus.Pending);
-        return Task.FromResult((long)count);
+        if (_entries.IsEmpty)
+        {
+            return ZeroTask;
+        }
+
+        long count = 0;
+        foreach (var kvp in _entries)
+        {
+            if (kvp.Value.Status == OutboxStatus.Pending)
+            {
+                count++;
+            }
+        }
+
+        return count == 0 ? ZeroTask : Task.FromResult(count);
     }
     /// <summary>
     /// Executes get failed async.
@@ -163,11 +236,36 @@ public class InMemoryOutboxStorage : IOutboxStorage
 
     public Task<IEnumerable<OutboxEntry>> GetFailedAsync(int limit = 100, CancellationToken cancellationToken = default)
     {
-        var failed = _entries.Values
-            .Where(e => e.Status == OutboxStatus.Failed)
-            .OrderBy(e => e.CreatedAt)
-            .Take(limit);
+        if (limit <= 0 || _entries.IsEmpty)
+        {
+            return EmptyEntriesTask;
+        }
 
-        return Task.FromResult(failed);
+        List<OutboxEntry>? matches = null;
+        foreach (var kvp in _entries)
+        {
+            var entry = kvp.Value;
+            if (entry.Status == OutboxStatus.Failed)
+            {
+                (matches ??= []).Add(entry);
+            }
+        }
+
+        if (matches is null)
+        {
+            return EmptyEntriesTask;
+        }
+
+        if (matches.Count > 1)
+        {
+            matches.Sort(static (left, right) => left.CreatedAt.CompareTo(right.CreatedAt));
+        }
+
+        if (matches.Count > limit)
+        {
+            matches.RemoveRange(limit, matches.Count - limit);
+        }
+
+        return Task.FromResult<IEnumerable<OutboxEntry>>(matches);
     }
 }

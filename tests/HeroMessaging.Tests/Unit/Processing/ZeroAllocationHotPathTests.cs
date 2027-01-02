@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Threading.Tasks.Sources;
+using HeroMessaging.Abstractions;
 using HeroMessaging.Abstractions.Commands;
 using HeroMessaging.Abstractions.Configuration;
 using HeroMessaging.Abstractions.ErrorHandling;
@@ -10,11 +11,13 @@ using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Policies;
 using HeroMessaging.Abstractions.Processing;
 using HeroMessaging.Abstractions.Queries;
+using HeroMessaging.Abstractions.Storage;
 using HeroMessaging.Abstractions.Validation;
 using HeroMessaging.Idempotency;
 using HeroMessaging.Idempotency.Decorators;
 using HeroMessaging.Processing;
 using HeroMessaging.Processing.Decorators;
+using HeroMessaging.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -694,6 +697,47 @@ public sealed class ZeroAllocationHotPathTests
             TimeProvider.System);
         Assert.True((await idempotency.ProcessAsync(message, context, ct)).Success);
         Assert.Equal(1, pooledStore.StoreSuccessGetResultCalls);
+    }
+
+    [Fact]
+    public async Task InMemoryStorages_EmptyScansAllocateZeroBytes_AndQueueDequeueRespectsPriorityAndFifo()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var outbox = new InMemoryOutboxStorage(TimeProvider.System);
+        var inbox = new InMemoryInboxStorage(TimeProvider.System);
+        var queue = new InMemoryQueueStorage(TimeProvider.System);
+        await queue.CreateQueueAsync("orders", cancellationToken: ct);
+        var outboxQuery = new OutboxQuery { Limit = 10 };
+        var inboxQuery = new InboxQuery { Limit = 10 };
+
+        for (var i = 0; i < WarmupIterations; i++)
+        {
+            Assert.True(outbox.GetPendingAsync(outboxQuery, ct).IsCompletedSuccessfully);
+            Assert.True(inbox.GetPendingAsync(inboxQuery, ct).IsCompletedSuccessfully);
+            Assert.True(queue.DequeueAsync("orders", ct).IsCompletedSuccessfully);
+        }
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < MeasuredIterations; i++)
+        {
+            Assert.True(outbox.GetPendingAsync(outboxQuery, ct).IsCompletedSuccessfully);
+            Assert.True(inbox.GetPendingAsync(inboxQuery, ct).IsCompletedSuccessfully);
+            Assert.True(queue.DequeueAsync("orders", ct).IsCompletedSuccessfully);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+
+        var low = new PingEvent();
+        var highFirst = new PingEvent();
+        var highSecond = new PingEvent();
+        await queue.EnqueueAsync("orders", low, new EnqueueOptions { Priority = 1 }, ct);
+        await queue.EnqueueAsync("orders", highFirst, new EnqueueOptions { Priority = 10 }, ct);
+        await Task.Delay(15, ct);
+        await queue.EnqueueAsync("orders", highSecond, new EnqueueOptions { Priority = 10 }, ct);
+
+        Assert.Equal(highFirst.MessageId, (await queue.DequeueAsync("orders", ct))!.Message.MessageId);
+        Assert.Equal(highSecond.MessageId, (await queue.DequeueAsync("orders", ct))!.Message.MessageId);
+        Assert.Equal(low.MessageId, (await queue.DequeueAsync("orders", ct))!.Message.MessageId);
     }
 
     private sealed class SingleUseValueTaskProcessor : IMessageProcessor, IValueTaskSource<ProcessingResult>

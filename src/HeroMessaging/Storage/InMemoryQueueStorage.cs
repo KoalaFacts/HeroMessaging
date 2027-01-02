@@ -4,14 +4,19 @@ using HeroMessaging.Abstractions.Messages;
 using HeroMessaging.Abstractions.Storage;
 
 namespace HeroMessaging.Storage;
+
 /// <summary>
 /// Represents the in memory queue storage type.
 /// </summary>
-
 public class InMemoryQueueStorage : IQueueStorage
 {
+    private static readonly Task<QueueEntry?> NullEntryTask = Task.FromResult<QueueEntry?>(null);
+    private static readonly Task<IEnumerable<QueueEntry>> EmptyEntriesTask = Task.FromResult<IEnumerable<QueueEntry>>(Array.Empty<QueueEntry>());
+    private static readonly Task<long> ZeroTask = Task.FromResult(0L);
+
     private readonly ConcurrentDictionary<string, Queue> _queues = new();
     private readonly TimeProvider _timeProvider;
+
     /// <summary>
     /// Represents dequeue lock.
     /// </summary>
@@ -28,10 +33,10 @@ public class InMemoryQueueStorage : IQueueStorage
     {
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
     }
+
     /// <summary>
     /// Executes enqueue async.
     /// </summary>
-
     public Task<QueueEntry> EnqueueAsync(string queueName, IMessage message, EnqueueOptions? options = null, CancellationToken cancellationToken = default)
     {
         var queue = _queues.GetOrAdd(queueName, _ => new Queue());
@@ -51,59 +56,102 @@ public class InMemoryQueueStorage : IQueueStorage
         queue.Entries[entry.Id] = entry;
         return Task.FromResult(entry);
     }
+
     /// <summary>
     /// Executes dequeue async.
     /// </summary>
-
     public Task<QueueEntry?> DequeueAsync(string queueName, CancellationToken cancellationToken = default)
     {
         if (!_queues.TryGetValue(queueName, out var queue))
         {
-            return Task.FromResult<QueueEntry?>(null);
+            return NullEntryTask;
         }
 
         lock (_dequeueLock)
         {
-            var now = _timeProvider.GetUtcNow();
-            var entry = queue.Entries.Values
-                .Where(e => e.VisibleAt <= now && e.DequeueCount < (queue.Options?.MaxDequeueCount ?? 10))
-                .OrderByDescending(e => e.Options.Priority)
-                .ThenBy(e => e.EnqueuedAt)
-                .FirstOrDefault();
-
-            if (entry != null)
+            if (queue.Entries.IsEmpty)
             {
-                entry.DequeueCount++;
-                entry.VisibleAt = now.Add(queue.Options?.VisibilityTimeout ?? TimeSpan.FromMinutes(1));
+                return NullEntryTask;
             }
 
-            return Task.FromResult(entry);
+            var now = _timeProvider.GetUtcNow();
+            var maxDequeueCount = queue.Options?.MaxDequeueCount ?? 10;
+            QueueEntry? best = null;
+
+            foreach (var kvp in queue.Entries)
+            {
+                var candidate = kvp.Value;
+                if (candidate.VisibleAt > now || candidate.DequeueCount >= maxDequeueCount)
+                {
+                    continue;
+                }
+
+                if (best is null ||
+                    candidate.Options.Priority > best.Options.Priority ||
+                    (candidate.Options.Priority == best.Options.Priority && candidate.EnqueuedAt < best.EnqueuedAt))
+                {
+                    best = candidate;
+                }
+            }
+
+            if (best is not null)
+            {
+                best.DequeueCount++;
+                best.VisibleAt = now.Add(queue.Options?.VisibilityTimeout ?? TimeSpan.FromMinutes(1));
+                return Task.FromResult<QueueEntry?>(best);
+            }
+
+            return NullEntryTask;
         }
     }
+
     /// <summary>
     /// Executes peek async.
     /// </summary>
-
     public Task<IEnumerable<QueueEntry>> PeekAsync(string queueName, int count = 1, CancellationToken cancellationToken = default)
     {
-        if (!_queues.TryGetValue(queueName, out var queue))
+        if (count <= 0 || !_queues.TryGetValue(queueName, out var queue) || queue.Entries.IsEmpty)
         {
-            return Task.FromResult(Enumerable.Empty<QueueEntry>());
+            return EmptyEntriesTask;
         }
 
         var now = _timeProvider.GetUtcNow();
-        var entries = queue.Entries.Values
-            .Where(e => e.VisibleAt <= now)
-            .OrderByDescending(e => e.Options.Priority)
-            .ThenBy(e => e.EnqueuedAt)
-            .Take(count);
+        List<QueueEntry>? matches = null;
 
-        return Task.FromResult(entries);
+        foreach (var kvp in queue.Entries)
+        {
+            var entry = kvp.Value;
+            if (entry.VisibleAt <= now)
+            {
+                (matches ??= []).Add(entry);
+            }
+        }
+
+        if (matches is null)
+        {
+            return EmptyEntriesTask;
+        }
+
+        if (matches.Count > 1)
+        {
+            matches.Sort(static (left, right) =>
+            {
+                var byPriority = right.Options.Priority.CompareTo(left.Options.Priority);
+                return byPriority != 0 ? byPriority : left.EnqueuedAt.CompareTo(right.EnqueuedAt);
+            });
+        }
+
+        if (matches.Count > count)
+        {
+            matches.RemoveRange(count, matches.Count - count);
+        }
+
+        return Task.FromResult<IEnumerable<QueueEntry>>(matches);
     }
+
     /// <summary>
     /// Executes acknowledge async.
     /// </summary>
-
     public Task<bool> AcknowledgeAsync(string queueName, string entryId, CancellationToken cancellationToken = default)
     {
         if (_queues.TryGetValue(queueName, out var queue))
@@ -113,10 +161,10 @@ public class InMemoryQueueStorage : IQueueStorage
 
         return Task.FromResult(false);
     }
+
     /// <summary>
     /// Executes reject async.
     /// </summary>
-
     public Task<bool> RejectAsync(string queueName, string entryId, bool requeue = false, CancellationToken cancellationToken = default)
     {
         if (_queues.TryGetValue(queueName, out var queue))
@@ -138,49 +186,58 @@ public class InMemoryQueueStorage : IQueueStorage
 
         return Task.FromResult(false);
     }
+
     /// <summary>
     /// Executes get queue depth async.
     /// </summary>
-
     public Task<long> GetQueueDepthAsync(string queueName, CancellationToken cancellationToken = default)
     {
-        if (_queues.TryGetValue(queueName, out var queue))
+        if (!_queues.TryGetValue(queueName, out var queue) || queue.Entries.IsEmpty)
         {
-            var count = queue.Entries.Values.Count(e => e.VisibleAt <= _timeProvider.GetUtcNow());
-            return Task.FromResult((long)count);
+            return ZeroTask;
         }
 
-        return Task.FromResult(0L);
+        var now = _timeProvider.GetUtcNow();
+        long count = 0;
+        foreach (var kvp in queue.Entries)
+        {
+            if (kvp.Value.VisibleAt <= now)
+            {
+                count++;
+            }
+        }
+
+        return count == 0 ? ZeroTask : Task.FromResult(count);
     }
+
     /// <summary>
     /// Executes create queue async.
     /// </summary>
-
     public Task<bool> CreateQueueAsync(string queueName, QueueOptions? options = null, CancellationToken cancellationToken = default)
     {
         var queue = new Queue { Options = options };
         return Task.FromResult(_queues.TryAdd(queueName, queue));
     }
+
     /// <summary>
     /// Executes delete queue async.
     /// </summary>
-
     public Task<bool> DeleteQueueAsync(string queueName, CancellationToken cancellationToken = default)
     {
         return Task.FromResult(_queues.TryRemove(queueName, out _));
     }
+
     /// <summary>
     /// Executes get queues async.
     /// </summary>
-
     public Task<IEnumerable<string>> GetQueuesAsync(CancellationToken cancellationToken = default)
     {
         return Task.FromResult(_queues.Keys.AsEnumerable());
     }
+
     /// <summary>
     /// Executes queue exists async.
     /// </summary>
-
     public Task<bool> QueueExistsAsync(string queueName, CancellationToken cancellationToken = default)
     {
         return Task.FromResult(_queues.ContainsKey(queueName));
